@@ -3,7 +3,7 @@ use super::*;
 
 #[route(POST "/read/{book_id}/notes")]
 async fn save_note(cx: &Cx, Form(input): Form<NoteInput>) -> Result<SeeOther> {
-    let book_id = path_param::<BookId>(cx);
+    let book_id = book_id(cx);
     let book = library().workspace(book_id).map_err(|_| not_found())?;
     if !matches!(input.kind.as_str(), "note" | "question" | "highlight")
         || !matches!(input.color.as_str(), "yellow" | "green" | "blue" | "pink")
@@ -64,7 +64,7 @@ async fn save_margin_note(cx: &Cx, Form(input): Form<MarginNoteInput>) -> Result
         .get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let raw = book.validated_state().map_err(Error::from_anyhow)?;
     if !raw["paper"]["blocks"]
@@ -146,7 +146,7 @@ async fn save_margin_note(cx: &Cx, Form(input): Form<MarginNoteInput>) -> Result
 }
 
 #[route(POST "/notes/preview")]
-async fn preview_note(Form(input): Form<NotePreviewInput>) -> Result<Html<String>> {
+async fn preview_note(cx: &Cx, Form(input): Form<NotePreviewInput>) -> Result<Html<String>> {
     if input.body.len() > 16_000 {
         return Err(bad_request("笔记过长").into());
     }
@@ -163,7 +163,7 @@ async fn edit_note(cx: &Cx, Form(input): Form<NoteEdit>) -> Result<SeeOther> {
     {
         return Err(bad_request("笔记修改无效").into());
     }
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let current = book.load("reader").map_err(Error::from_anyhow)?;
     let Some(mut note) = current["notes"]
@@ -200,7 +200,7 @@ async fn note_action(cx: &Cx, Form(input): Form<NoteAction>) -> Result<SeeOther>
     if input.action != "kind" {
         return Err(bad_request("笔记操作无效").into());
     }
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let reader = book.load("reader").map_err(Error::from_anyhow)?;
     let Some(mut note) = reader["notes"].get(&input.note_id).cloned().filter(|note| {
@@ -236,7 +236,7 @@ async fn save_paper_note(cx: &Cx, Form(input): Form<PaperNoteInput>) -> Result<S
     if input.body.len() > 32_000 {
         return Err(bad_request("全文笔记过长").into());
     }
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     book.reader_ops(&[json!({"op":"paper_note","body":input.body})])
         .map_err(Error::from_anyhow)?;
@@ -262,7 +262,7 @@ struct DeleteNote {
 }
 #[route(POST "/read/{book_id}/notes/delete")]
 async fn delete_note(cx: &Cx, Form(input): Form<DeleteNote>) -> Result<SeeOther> {
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     // Refuse blind deletion of arbitrary note IDs.
     let current = book.load("reader").map_err(Error::from_anyhow)?;

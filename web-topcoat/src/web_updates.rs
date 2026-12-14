@@ -73,11 +73,11 @@ pub(super) fn check(force: bool) {
     });
 }
 #[route(GET "/settings/updates/status")]
-async fn status() -> Result<Json<Value>> {
+async fn status(cx: &Cx) -> Result<Json<Value>> {
     Ok(Json(snapshot()))
 }
 #[route(POST "/settings/updates/check")]
-async fn check_now() -> Result<Json<Value>> {
+async fn check_now(cx: &Cx) -> Result<Json<Value>> {
     check(true);
     Ok(Json(snapshot()))
 }
@@ -86,7 +86,7 @@ struct Automatic {
     enabled: String,
 }
 #[route(POST "/settings/updates/automatic")]
-async fn automatic(Form(input): Form<Automatic>) -> Result<Json<Value>> {
+async fn automatic(cx: &Cx, Form(input): Form<Automatic>) -> Result<Json<Value>> {
     if !matches!(input.enabled.as_str(), "true" | "false") {
         return Err(bad_request("Invalid preference").into());
     }
@@ -104,6 +104,6 @@ async fn automatic(Form(input): Form<Automatic>) -> Result<Json<Value>> {
     Ok(Json(snapshot()))
 }
 #[route(GET "/updates.js")]
-async fn javascript() -> Result<Js<&'static str>> {
+async fn javascript(cx: &Cx) -> Result<Js<&'static str>> {
     Ok(Js(include_str!("../assets/updates.js")))
 }

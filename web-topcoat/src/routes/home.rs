@@ -2,7 +2,7 @@
 use super::*;
 
 #[page("/")]
-async fn home() -> Result<impl View> {
+async fn home(cx: &Cx) -> Result<impl View> {
     let books = tokio::task::spawn_blocking(|| library().list())
         .await?
         .map_err(Error::from_anyhow)?;
@@ -150,7 +150,7 @@ async fn home() -> Result<impl View> {
 }
 
 #[route(POST "/library/batch")]
-async fn library_batch(Form(input): Form<BatchAction>) -> Result<SeeOther> {
+async fn library_batch(cx: &Cx, Form(input): Form<BatchAction>) -> Result<SeeOther> {
     let ids: Vec<_> = input.ids.split(',').filter(|id| !id.is_empty()).collect();
     if ids.is_empty() || ids.len() > 200 {
         return Err(bad_request("请选择 1 至 200 项书目").into());
@@ -229,7 +229,7 @@ async fn library_batch(Form(input): Form<BatchAction>) -> Result<SeeOther> {
 }
 
 #[route(POST "/library/folders")]
-async fn folder_action(Form(input): Form<FolderAction>) -> Result<SeeOther> {
+async fn folder_action(cx: &Cx, Form(input): Form<FolderAction>) -> Result<SeeOther> {
     let _lock = HOME_PREFS_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -343,7 +343,7 @@ async fn folder_action(Form(input): Form<FolderAction>) -> Result<SeeOther> {
 
 #[route(POST "/library/{book_id}/action")]
 async fn library_action(cx: &Cx, Form(input): Form<LibraryAction>) -> Result<SeeOther> {
-    let id = path_param::<BookId>(cx).to_string();
+    let id = book_id(cx).to_string();
     let book = library().workspace(&id).map_err(|_| not_found())?;
     match input.action.as_str() {
         "star" => {
@@ -387,8 +387,8 @@ async fn library_action(cx: &Cx, Form(input): Form<LibraryAction>) -> Result<See
     Ok(see_other("/"))
 }
 
-#[route(POST "/import")]
-async fn import(mut multipart: Multipart) -> Result<SeeOther> {
+#[route(POST "/import", with(BodyLimit::max(32 * 1024 * 1024)))]
+async fn import(cx: &Cx, mut multipart: Multipart) -> Result<SeeOther> {
     let mut upload = None;
     while let Some(field) = multipart.next_field().await? {
         if field.name() != Some("book") {

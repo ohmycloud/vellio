@@ -3,7 +3,7 @@ use super::*;
 
 #[route(POST "/read/{book_id}/translate")]
 async fn translate_book(cx: &Cx, Form(input): Form<AiPageInput>) -> Result<SeeOther> {
-    let id = path_param::<BookId>(cx).to_string();
+    let id = book_id(cx).to_string();
     let book = library().workspace(&id).map_err(|_| not_found())?;
     let prefs = model_preferences().map_err(Error::from_anyhow)?;
     let config = prefs
@@ -62,14 +62,14 @@ async fn translate_book(cx: &Cx, Form(input): Form<AiPageInput>) -> Result<SeeOt
     };
     Ok(see_other(format!(
         "/read/{}?page={}&mode={mode}",
-        path_param::<BookId>(cx),
+        book_id(cx),
         input.page
     )))
 }
 
 #[route(POST "/read/{book_id}/translate/cancel")]
 async fn cancel_translate(cx: &Cx, Form(input): Form<AiPageInput>) -> Result<SeeOther> {
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     library().workspace(id).map_err(|_| not_found())?;
     if let Some(cancel) = translations()
         .lock()
@@ -94,7 +94,7 @@ async fn cancel_translate(cx: &Cx, Form(input): Form<AiPageInput>) -> Result<See
 
 #[route(GET "/read/{book_id}/job")]
 async fn translation_status(cx: &Cx) -> Result<Json<Value>> {
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let job = book.load("job").map_err(Error::from_anyhow)?;
     let active = translations()
@@ -115,7 +115,7 @@ async fn ask_ai(cx: &Cx, Form(input): Form<AskInput>) -> Result<SeeOther> {
     {
         return Err(bad_request("提问内容无效").into());
     }
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let prefs = model_preferences().map_err(Error::from_anyhow)?;
     if !prefs.features.ask_ai {

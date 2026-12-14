@@ -198,7 +198,7 @@ async fn settings_page(cx: &Cx) -> Result<impl View> {
 }
 
 #[route(POST "/settings/model")]
-async fn save_model(Form(input): Form<ModelAction>) -> Result<SeeOther> {
+async fn save_model(cx: &Cx, Form(input): Form<ModelAction>) -> Result<SeeOther> {
     let root = desktop_library_path();
     if !root.is_dir() {
         return Err(bad_request("桌面书库不存在；先检查首页显示的设置文件路径").into());
@@ -346,7 +346,7 @@ async fn save_model(Form(input): Form<ModelAction>) -> Result<SeeOther> {
 }
 
 #[route(POST "/settings/reading")]
-async fn save_reading(Form(input): Form<ReadingInput>) -> Result<SeeOther> {
+async fn save_reading(cx: &Cx, Form(input): Form<ReadingInput>) -> Result<SeeOther> {
     let root = desktop_library_path();
     if !root.is_dir() {
         return Err(bad_request("桌面书库不存在").into());
@@ -406,7 +406,7 @@ async fn save_reading(Form(input): Form<ReadingInput>) -> Result<SeeOther> {
 }
 
 #[page(POST "/settings/test")]
-async fn test_model() -> Result<impl View> {
+async fn test_model(cx: &Cx) -> Result<impl View> {
     let connection = model_preferences()
         .map_err(Error::from_anyhow)?
         .connection(true)

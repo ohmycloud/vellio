@@ -301,11 +301,5 @@ async fn main() -> std::io::Result<()> {
     LIBRARY
         .set(Library::open(&root).map_err(std::io::Error::other)?)
         .expect("one library");
-    topcoat::start(
-        module_router!()
-            .discover()
-            .layer(BodyLimit::max(32 * 1024 * 1024).at("/import"))
-            .build(),
-    )
-    .await
+    topcoat::start(module_router!().discover().build()).await
 }

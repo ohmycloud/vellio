@@ -7,7 +7,7 @@ rust-version = "1.99"
 [dependencies]
 easyread-gpui = { path = "..", features = ["syntax-highlighting"] }
 ammonia = "4"
-topcoat = { version = "=0.11.0", features = ["multipart", "anyhow", "l10n-fluent"] }
+topcoat = { version = "=0.12.1", features = ["multipart", "anyhow", "l10n-fluent"] }
 anyhow = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

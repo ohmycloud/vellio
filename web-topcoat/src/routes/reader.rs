@@ -3,7 +3,7 @@ use super::*;
 
 #[page("/read/{book_id}")]
 async fn read(cx: &Cx) -> Result<impl View> {
-    let id = path_param::<BookId>(cx).to_owned();
+    let id = book_id(cx).to_owned();
     let query = query_params::<ReadQuery>(cx)?;
     let mode = match query.mode.as_deref() {
         Some("original") => "original",

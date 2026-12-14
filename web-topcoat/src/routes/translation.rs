@@ -8,7 +8,7 @@ async fn save_translation(cx: &Cx, Form(input): Form<TranslationInput>) -> Resul
     }
     let expected_edit: Value =
         serde_json::from_str(&input.expected_edit).map_err(|_| bad_request("修订版本无效"))?;
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let raw = book.validated_state().map_err(Error::from_anyhow)?;
     let state = ReaderState::from_value(raw.clone()).map_err(Error::from_anyhow)?;
@@ -131,7 +131,7 @@ async fn save_progress(cx: &Cx, Form(input): Form<ProgressInput>) -> Result<SeeO
     if !input.ratio.is_finite() || !(0.0..=1.0).contains(&input.ratio) {
         return Err(bad_request("进度无效").into());
     }
-    let id = path_param::<BookId>(cx);
+    let id = book_id(cx);
     let book = library().workspace(id).map_err(|_| not_found())?;
     let paper = book.load("paper").map_err(Error::from_anyhow)?;
     if !paper["blocks"]
