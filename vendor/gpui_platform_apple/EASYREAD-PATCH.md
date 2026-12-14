@@ -1,13 +1,12 @@
 # Vellio / EasyRead Apple text rasterization patch
 
-Source: crates.io `gpui-pre-apple` 0.3.16, Apache-2.0 (see `LICENSE-APACHE`).
+Source: crates.io `gpui_platform_apple` 0.3.0, Apache-2.0 (see `LICENSE-APACHE`).
 Selected through the root `[patch.crates-io]`; the macOS-only optional desktop
 dependency enables `font-kit` and `web-font-smoothing`.
 
-GPUI 0.3.9 moved the CoreText rasterizer from `gpui-pre-macos` into this shared
-Apple backend. The old 0.3.6 macOS vendor is no longer patched or needed. The
-opt-in patch has been ported here; patching the old macOS crate would no longer
-control the text rasterizer used by the application.
+GPUI 0.3.0 (used by `gpui-kit` 1.0.0) ships the shared Apple CoreText rasterizer
+in `gpui_platform_apple`, replacing the earlier `gpui-pre-apple` pre-release
+crate. The opt-in patch has been rebased here.
 
 EasyRead uses `-webkit-font-smoothing: antialiased`. With `web-font-smoothing`:
 
@@ -26,14 +25,14 @@ upstream Metal renderer's pixel-buffer locking functions require. The normal
 macOS application already receives this through dependency feature unification;
 listing it here makes isolated backend tests build as well.
 
-Modified upstream files: `Cargo.toml`, `src/text_system.rs`.
+Modified upstream files: `Cargo.toml`, `src/text_system.rs`, `src/shaders.metal`.
 
 Native tests verify zero dilation and actual Charter glyph masks at 1×/2×:
 solid interiors and antialiased edges are both required.
 
 ```sh
 CARGO_TARGET_DIR="$PWD/target" CARGO_PROFILE_DEV_DEBUG=0 \
-  cargo test --manifest-path vendor/gpui-pre-apple/Cargo.toml \
+  cargo test --manifest-path vendor/gpui_platform_apple/Cargo.toml \
   --features web-font-smoothing,font-kit,test-support web_antialiasing
 ```
 

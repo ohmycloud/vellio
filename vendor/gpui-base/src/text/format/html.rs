@@ -12,7 +12,7 @@ use markup5ever_rcdom::{Node, NodeData, RcDom};
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
     self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
-    Table, TableRow, TextMark,
+    Table, TableRow, TextMark, VerticalAlign,
 };
 
 const BLOCK_ELEMENTS: [&str; 36] = [
@@ -246,6 +246,12 @@ fn value_to_length(value: &str) -> Option<DefiniteLength> {
 }
 
 /// Get width, height from attributes or parse them from style attribute.
+fn attr_vertical_align(attrs: &RefCell<Vec<html5ever::Attribute>>) -> VerticalAlign {
+    attr_value(attrs, local_name!("align"))
+        .and_then(|align| VerticalAlign::from_html_align(&align))
+        .unwrap_or_default()
+}
+
 fn attr_width_height(
     attrs: &RefCell<Vec<html5ever::Attribute>>,
 ) -> (Option<DefiniteLength>, Option<DefiniteLength>) {
@@ -589,6 +595,13 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     Some(TextMark::default().link(link_mark)),
                 );
             }
+            local_name!("q") => {
+                let depth = quote_depth(node);
+                let (open, close) = quote_marks(depth);
+                paragraph.push_str(open);
+                merge_children_with_mark(node, paragraph, None);
+                paragraph.push_str(close);
+            }
             local_name!("br") => {
                 paragraph.push_break();
             }
@@ -603,6 +616,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 let alt = attr_value(attrs, local_name!("alt"));
                 let title = attr_value(attrs, local_name!("title"));
                 let (width, height) = attr_width_height(attrs);
+                let vertical_align = attr_vertical_align(attrs);
 
                 paragraph.push_image(ImageNode {
                     url: src.into(),
@@ -610,6 +624,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     width,
                     height,
                     aspect_ratio: attr_aspect_ratio(attrs),
+                    vertical_align,
                     title: title.map(Into::into),
                     ..Default::default()
                 });
@@ -622,6 +637,34 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             merge_children_with_mark(node, paragraph, None);
         }
     }
+}
+
+/// The quotation marks of a `<q>` nested in `depth` others: double outside,
+/// single inside, alternating as the English quote pairs of CSS `quotes`.
+pub(super) fn quote_marks(depth: usize) -> (&'static str, &'static str) {
+    if depth % 2 == 0 {
+        ("\u{201C}", "\u{201D}")
+    } else {
+        ("\u{2018}", "\u{2019}")
+    }
+}
+
+/// How many `<q>` elements enclose `node`.
+fn quote_depth(node: &Node) -> usize {
+    let mut depth = 0;
+    let mut parent = node.parent.take();
+    node.parent.set(parent.clone());
+    while let Some(weak) = parent {
+        let Some(current) = weak.upgrade() else { break };
+        if let NodeData::Element { name, .. } = &current.data
+            && name.local == local_name!("q")
+        {
+            depth += 1;
+        }
+        parent = current.parent.take();
+        current.parent.set(parent.clone());
+    }
+    depth
 }
 
 fn parse_node(
@@ -694,9 +737,8 @@ fn parse_node(
                 }
             }
             local_name!("img") => {
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-
+                // A browser draws nothing for an image without a source, so
+                // leave the paragraph around it as it is.
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
                         tracing::warn!("image node missing src attribute");
@@ -704,9 +746,13 @@ fn parse_node(
                     return None;
                 };
 
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
+
                 let alt = attr_value(&attrs, local_name!("alt"));
                 let title = attr_value(&attrs, local_name!("title"));
                 let (width, height) = attr_width_height(&attrs);
+                let vertical_align = attr_vertical_align(&attrs);
 
                 let mut paragraph = HtmlParagraph::default();
                 paragraph.push_image(ImageNode {
@@ -716,6 +762,7 @@ fn parse_node(
                     width,
                     height,
                     aspect_ratio: attr_aspect_ratio(attrs),
+                    vertical_align,
                     ..Default::default()
                 });
 
@@ -1382,6 +1429,16 @@ mod tests {
     }
 
     #[test]
+    fn test_img_without_src_keeps_the_text_around_it() {
+        // A browser draws nothing for an image without a source, and the
+        // text on both sides stays.
+        assert_eq!(paragraph_text("one<img>two"), "onetwo");
+        assert_eq!(paragraph_text("one<img alt=\"x\">two"), "onetwo");
+        assert_eq!(paragraph_text("<img>two"), "two");
+        assert_eq!(paragraph_text("one<img>"), "one");
+    }
+
+    #[test]
     fn test_br_breaks_the_line_where_it_stands() {
         assert_eq!(paragraph_text("<p>one<br>two</p>"), "one\ntwo");
         assert_eq!(
@@ -1500,6 +1557,32 @@ mod tests {
         assert_eq!(super::value_to_length("100%"), Some(relative(1.)));
         assert_eq!(super::value_to_length("56%"), Some(relative(0.56)));
         assert_eq!(super::value_to_length("240"), Some(px(240.).into()));
+    }
+
+    #[test]
+    fn test_image_align() {
+        use crate::text::node::VerticalAlign;
+        let mut cx = NodeContext::default();
+        for (align, expected) in [
+            ("absmiddle", VerticalAlign::Middle),
+            ("middle", VerticalAlign::Middle),
+            ("TextTop", VerticalAlign::TextTop),
+            ("top", VerticalAlign::Top),
+            ("bottom", VerticalAlign::Baseline),
+            ("absbottom", VerticalAlign::Bottom),
+            ("left", VerticalAlign::Baseline),
+        ] {
+            let html =
+                format!(r#"<p>Hi <img src="https://example.com/e.png" align="{align}"></p>"#);
+            let document = super::parse(&html, &mut cx).unwrap();
+            // The image may be wrapped in a root block; its debug output
+            // names the alignment wherever it is.
+            let debug = format!("{:?}", document.blocks);
+            assert!(
+                debug.contains(&format!("vertical_align: {expected:?},")),
+                "align={align}: {debug}"
+            );
+        }
     }
 
     #[test]

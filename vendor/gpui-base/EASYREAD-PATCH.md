@@ -1,6 +1,6 @@
 # EasyRead local patch
 
-Source: crates.io `gpui-base` 0.13.0, Apache-2.0 (see `LICENSE-APACHE`).
+Source: crates.io `gpui-base` 1.0.0, Apache-2.0 (see `LICENSE-APACHE`).
 The application selects this copy through `[patch.crates-io]`.
 
 The upstream HTML renderer recognizes `<u>` but discards its decoration color.
@@ -99,6 +99,13 @@ paints at the responsive height, clipping later prose at a virtual row boundary.
 A decoder/resize regression checks that the following paragraph remains inside
 the full TextView bounds. A read-only Attention-book acceptance checks every
 paragraph and the next-page boundary at multiple reading widths and font sizes.
+
+## 1.0.0 rebase
+
+Rebased onto crates.io `gpui-base` 1.0.0 (matching `gpui-kit` 1.0.0 / official `gpui` 0.3.0),
+adopting upstream's row-based `project_selection_lines` drag projection and overlapping-mark
+interval splitting in `MarkdownSource::push_text`, plus upstream HTML image `height` /
+`vertical_align` support while retaining all EasyRead local patches.
 
 ## 0.13.0 rebase
 
