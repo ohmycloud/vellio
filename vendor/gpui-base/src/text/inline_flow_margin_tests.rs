@@ -18,8 +18,8 @@ fn mixed_bold_cjk_and_atomic_math_sized_object_never_clip_line_end_characters() 
         let items = vec![
             MeasureItem::Text {
                 text: bold.into(),
-                links: vec![],
-                highlights: vec![(
+                links: Arc::default(),
+                highlights: Arc::from([(
                     0..bold.len(),
                     InlineHighlight {
                         style: HighlightStyle {
@@ -28,19 +28,20 @@ fn mixed_bold_cjk_and_atomic_math_sized_object_never_clip_line_end_characters() 
                         },
                         ..Default::default()
                     },
-                )],
+                )]),
             },
             // A fixed-size leaf exercises the same mixed flow as an inline
             // formula; no network image or external math process is needed.
             MeasureItem::Image {
                 source: SharedUri::from("https://example.invalid/formula").into(),
+                alt: SharedString::default(),
                 width: None,
                 height: None,
             },
             MeasureItem::Text {
                 text: tail.into(),
-                links: vec![],
-                highlights: vec![],
+                links: Arc::default(),
+                highlights: Arc::default(),
             },
         ];
         let layout = window.update(|_, window, cx| {

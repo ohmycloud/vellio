@@ -196,9 +196,9 @@ impl Session {
             .filter(|p| p.offset.is_finite() && (0.0..=1_000_000.0).contains(&p.offset));
         let legacy_at = legacy["at"]
             .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok());
         let native = native.filter(|p| {
-            chrono::DateTime::parse_from_rfc3339(&p.at)
+            p.at.parse::<jiff::Timestamp>()
                 .is_ok_and(|at| legacy_at.is_none_or(|old| at >= old))
         });
         if let Some(p) = native

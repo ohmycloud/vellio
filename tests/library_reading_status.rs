@@ -42,15 +42,14 @@ fn library_status_tracks_progress_and_preserves_deliberate_status_changes() {
     let reset = book.set_reading_status("unread").unwrap();
     assert_eq!(library.list().unwrap()[0]["status"], "unread");
     assert_eq!(book.load("reader").unwrap(), reader_before);
-    let reset_at =
-        chrono::DateTime::parse_from_rfc3339(reset["status_at"].as_str().unwrap()).unwrap();
-    let resumed_at = (reset_at + chrono::Duration::seconds(1)).to_rfc3339();
+    let reset_at: jiff::Timestamp = reset["status_at"].as_str().unwrap().parse().unwrap();
+    let resumed_at = (reset_at + jiff::SignedDuration::from_secs(1)).to_string();
     book.reader_ops(&[json!({"op":"progress","block":"b","ratio":0.5,"at":resumed_at})])
         .unwrap();
     assert_eq!(library.list().unwrap()[0]["status"], "reading");
 
     book.set_reading_status("done").unwrap();
-    let later = (reset_at + chrono::Duration::seconds(2)).to_rfc3339();
+    let later = (reset_at + jiff::SignedDuration::from_secs(2)).to_string();
     book.reader_ops(&[json!({"op":"progress","block":"c","ratio":0.75,"at":later})])
         .unwrap();
     assert_eq!(library.list().unwrap()[0]["status"], "done");

@@ -12,7 +12,7 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 fn wheel(cx: &mut VisualTestContext, position: gpui_kit::Point<gpui_kit::Pixels>, delta: f32) {
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position,
         delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(delta))),
         ..Default::default()

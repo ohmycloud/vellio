@@ -222,7 +222,7 @@ impl ReaderView {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if this.is_epub()
                     && !this.appearance_open
                     && !this.reading_order_open

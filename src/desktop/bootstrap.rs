@@ -87,7 +87,7 @@ pub fn run(raw: Value, library: Option<Library>, workspace: Option<Workspace>) {
                 cx,
                 |window, cx| cx.new(|cx| ReaderView::new(raw, library, workspace, window, cx)),
             )
-            .expect("Cannot open Vellio window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
 }

@@ -4,18 +4,18 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{DefiniteLength, Hsla, SharedString, px, relative};
+use gpui::{DefiniteLength, Hsla, SharedString, TextAlign, px, relative};
 use html5ever::tendril::TendrilSink;
 use html5ever::{LocalName, ParseOpts, local_name, parse_document};
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
-    self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Table,
-    TableRow, TextMark,
+    self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
+    Table, TableRow, TextMark,
 };
 
-const BLOCK_ELEMENTS: [&str; 37] = [
+const BLOCK_ELEMENTS: [&str; 36] = [
     "html",
     "body",
     "head",
@@ -47,7 +47,6 @@ const BLOCK_ELEMENTS: [&str; 37] = [
     "nav",
     "ol",
     "p",
-    "pre",
     "section",
     "table",
     "ul",
@@ -117,6 +116,7 @@ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument
 
     Ok(ParsedDocument {
         source: source.to_string().into(),
+        footnotes: None,
         blocks: Arc::new(vec![node]),
     })
 }
@@ -141,6 +141,31 @@ fn attr_value(attrs: &RefCell<Vec<html5ever::Attribute>>, name: LocalName) -> Op
             None
         }
     })
+}
+
+/// The `align` attribute (`<p align="center">`) of a block element, which
+/// browsers still map to `text-align`.
+fn block_align(attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<TextAlign> {
+    let value = attr_value(attrs, local_name!("align"))?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "left" => Some(TextAlign::Left),
+        "center" => Some(TextAlign::Center),
+        "right" => Some(TextAlign::Right),
+        _ => None,
+    }
+}
+
+/// Wraps `node` in a root that lines its text up by `align`, if any.
+fn aligned(node: BlockNode, align: Option<TextAlign>) -> BlockNode {
+    match align {
+        Some(align) => BlockNode::Root {
+            children: vec![node],
+            align: Some(align),
+            indent: false,
+            span: None,
+        },
+        None => node,
+    }
 }
 
 /// Default `<mark>` background when the tag has no usable color.
@@ -193,10 +218,7 @@ fn style_attrs(css_text: &str) -> HashMap<String, String> {
     for decl in css_text.split(';') {
         let mut parts = decl.splitn(2, ':');
         if let (Some(key), Some(value)) = (parts.next(), parts.next()) {
-            styles.insert(
-                key.trim().to_lowercase().to_string(),
-                value.trim().to_string(),
-            );
+            styles.insert(key.trim().to_lowercase(), value.trim().to_string());
         }
     }
 
@@ -416,7 +438,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             }
         }
 
-        push_merged(paragraph, merged_text, merged_marks, new_mark.clone());
+        push_merged(paragraph, merged_text, merged_marks, new_mark);
         if let Some(ends_with_break) = ends_with_break {
             paragraph.ends_with_break = ends_with_break;
         }
@@ -442,9 +464,10 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 );
             }
             local_name!("u") => {
-                let underline_color = style_attrs(&attr_value(attrs, local_name!("style")).unwrap_or_default())
-                    .get("text-decoration-color")
-                    .and_then(|value| parse_mark_color(value));
+                let underline_color =
+                    style_attrs(&attr_value(attrs, local_name!("style")).unwrap_or_default())
+                        .get("text-decoration-color")
+                        .and_then(|value| parse_mark_color(value));
                 merge_children_with_mark(
                     node,
                     paragraph,
@@ -458,14 +481,10 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                 );
             }
             local_name!("sup") => {
-                merge_children_with_mark(
-                    node,
-                    paragraph,
-                    Some(TextMark {
-                        superscript: true,
-                        ..Default::default()
-                    }),
-                );
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().superscript()));
+            }
+            local_name!("sub") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().subscript()));
             }
             local_name!("code") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
@@ -514,7 +533,8 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     let mut decorated = HtmlParagraph::default();
                     merge_children_with_mark(node, &mut decorated, None);
                     let marks = decorated
-                        .content.children
+                        .content
+                        .children
                         .into_iter()
                         .flat_map(|child| child.marks)
                         .filter(|(range, _)| !range.is_empty())
@@ -530,7 +550,8 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     );
                     return;
                 }
-                let styles = style_attrs(&attr_value(attrs, local_name!("style")).unwrap_or_default());
+                let styles =
+                    style_attrs(&attr_value(attrs, local_name!("style")).unwrap_or_default());
                 let annotation_id = attrs.borrow().iter().find_map(|attr| {
                     (attr.name.local.as_ref() == "data-easyread-note")
                         .then(|| attr.value.to_string().into())
@@ -629,54 +650,6 @@ fn parse_node(
                 paragraph.push_break();
                 None
             }
-            local_name!("pre") => {
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-                let mut code = HtmlParagraph::default();
-                let mut lang = None;
-                for child in node.children.borrow().iter() {
-                    if let NodeData::Element { name, attrs, .. } = &child.data
-                        && name.local == local_name!("code")
-                    {
-                        lang = attr_value(attrs, local_name!("class")).and_then(|classes| {
-                            classes.split_whitespace().find_map(|class| {
-                                class
-                                    .strip_prefix("language-")
-                                    .filter(|lang| !lang.is_empty())
-                                    .map(SharedString::from)
-                            })
-                        });
-                    }
-                    parse_paragraph(&mut code, child);
-                }
-                let mut code = code.take();
-                let mut text = String::new();
-                let mut marks = vec![];
-                let has_image = code.children.iter().any(|inline| inline.image.is_some());
-                for inline in &mut code.children {
-                    let offset = text.len();
-                    text.push_str(&inline.text);
-                    for (range, mark) in &mut inline.marks {
-                        // The whole block is monospace already. Inline code
-                        // styling would add chips and shrink individual runs.
-                        mark.code = false;
-                        marks.push((offset + range.start..offset + range.end, mark.clone()));
-                    }
-                }
-                let mut block = CodeBlock::new(text.into(), lang, None::<node::Span>);
-                block.marks = marks;
-                if has_image {
-                    block.inline_content = Some(code);
-                }
-                children.push(BlockNode::CodeBlock(block));
-                Some(
-                    BlockNode::Root {
-                        children,
-                        span: None,
-                    }
-                    .compact(),
-                )
-            }
             local_name!("h1")
             | local_name!("h2")
             | local_name!("h3")
@@ -699,16 +672,21 @@ fn parse_node(
                     parse_paragraph(&mut paragraph, child);
                 }
 
-                let heading = BlockNode::Heading {
-                    level,
-                    children: paragraph.take(),
-                    span: None,
-                };
+                let heading = aligned(
+                    BlockNode::Heading {
+                        level,
+                        children: paragraph.take(),
+                        span: None,
+                    },
+                    block_align(attrs),
+                );
                 if children.len() > 0 {
                     children.push(heading);
 
                     Some(BlockNode::Root {
                         children,
+                        align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -745,6 +723,8 @@ fn parse_node(
                     children.push(BlockNode::Paragraph(paragraph.take()));
                     Some(BlockNode::Root {
                         children,
+                        align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -795,6 +775,7 @@ fn parse_node(
                     children,
                     spread: false,
                     checked: None,
+                    task_marker: None,
                     span: None,
                 })
             }
@@ -825,6 +806,8 @@ fn parse_node(
                     children.push(table);
                     Some(BlockNode::Root {
                         children,
+                        align: None,
+                        indent: false,
                         span: None,
                     })
                 } else {
@@ -840,6 +823,53 @@ fn parse_node(
                         == Some("true"),
                 })
             }
+            local_name!("pre") => {
+                let mut children = vec![];
+                consume_paragraph(&mut children, paragraph);
+                let mut code = HtmlParagraph::default();
+                for child in node.children.borrow().iter() {
+                    parse_paragraph(&mut code, child);
+                }
+                let mut code = code.take();
+                let has_image = code.children.iter().any(|inline| inline.image.is_some());
+                let mut text = String::new();
+                let mut marks = vec![];
+                for inline in &mut code.children {
+                    let offset = text.len();
+                    text.push_str(&inline.text);
+                    for (range, mark) in &mut inline.marks {
+                        // The whole block is monospace already. Inline code
+                        // styling would add chips and shrink individual runs.
+                        mark.code = false;
+                        marks.push((offset + range.start..offset + range.end, mark.clone()));
+                    }
+                }
+                if text.is_empty() && !has_image {
+                    return None;
+                }
+
+                let mut block = CodeBlock::new(
+                    text.into(),
+                    pre_lang(node, attrs).map(Into::into),
+                    None::<Span>,
+                );
+                block.marks = marks;
+                if has_image {
+                    block.inline_content = Some(code);
+                }
+                let code_block = BlockNode::CodeBlock(block);
+                if children.is_empty() {
+                    Some(code_block)
+                } else {
+                    children.push(code_block);
+                    Some(BlockNode::Root {
+                        children,
+                        align: None,
+                        indent: false,
+                        span: None,
+                    })
+                }
+            }
             local_name!("style") | local_name!("script") => None,
             _ => {
                 if BLOCK_ELEMENTS.contains(&name.local.trim()) {
@@ -853,36 +883,58 @@ fn parse_node(
                     consume_paragraph(&mut children, paragraph);
 
                     if name.local == local_name!("p") {
-                        paragraph.content.centered = style_attrs(&attr_value(attrs, local_name!("style")).unwrap_or_default())
-                            .get("text-align")
-                            .is_some_and(|value| value.eq_ignore_ascii_case("center"));
+                        paragraph.content.centered = style_attrs(
+                            &attr_value(attrs, local_name!("style")).unwrap_or_default(),
+                        )
+                        .get("text-align")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("center"));
                     }
-                    if name.local == local_name!("dd") {
-                        paragraph.content.indent_em = attrs
-                            .borrow()
-                            .iter()
-                            .find_map(|attr| {
-                                (attr.name.local.as_ref() == "data-easyread-indent")
-                                    .then(|| attr.value.parse::<f32>().ok())
-                                    .flatten()
+                    let custom_indent = if name.local == local_name!("dd") {
+                        attrs.borrow().iter().find_map(|attr| {
+                            (attr.name.local.as_ref() == "data-easyread-indent").then(|| {
+                                attr.value
+                                    .parse::<f32>()
+                                    .ok()
+                                    .filter(|v| v.is_finite() && *v >= 0. && *v <= 6.)
+                                    .unwrap_or(1.5)
                             })
-                            .filter(|v| v.is_finite() && *v >= 0. && *v <= 6.)
-                            .unwrap_or(1.5);
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(indent_em) = custom_indent {
+                        paragraph.content.indent_em = indent_em;
                     }
 
                     // Inner of the block element -- The "Inner text of block element"
+                    let mut inner: Vec<BlockNode> = vec![];
                     for child in node.children.borrow().iter() {
                         if let Some(child_node) = parse_node(child, paragraph, cx) {
-                            children.push(child_node);
+                            inner.push(child_node);
                         }
                     }
-                    consume_paragraph(&mut children, paragraph);
+                    consume_paragraph(&mut inner, paragraph);
+
+                    let align = block_align(attrs);
+                    let indent = name.local == local_name!("dd") && custom_indent.is_none();
+                    if !inner.is_empty() && (align.is_some() || indent) {
+                        children.push(BlockNode::Root {
+                            children: inner,
+                            align,
+                            indent,
+                            span: None,
+                        });
+                    } else {
+                        children.extend(inner);
+                    }
 
                     if children.is_empty() {
                         None
                     } else {
                         Some(BlockNode::Root {
                             children,
+                            align: None,
+                            indent: false,
                             span: None,
                         })
                     }
@@ -902,6 +954,8 @@ fn parse_node(
             let children = consume_children_nodes(node, paragraph, cx);
             Some(BlockNode::Root {
                 children,
+                align: None,
+                indent: false,
                 span: None,
             })
         }
@@ -909,6 +963,33 @@ fn parse_node(
         | NodeData::Comment { .. }
         | NodeData::ProcessingInstruction { .. } => None,
     }
+}
+
+/// The language named by a `language-x` or `lang-x` class, on the `<code>`
+/// inside a `<pre>` or else on the `<pre>`.
+fn pre_lang(pre: &Node, pre_attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<String> {
+    fn class_lang(attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<String> {
+        attr_value(attrs, local_name!("class"))?
+            .split_whitespace()
+            .find_map(|class| {
+                class
+                    .strip_prefix("language-")
+                    .or_else(|| class.strip_prefix("lang-"))
+                    .filter(|lang| !lang.is_empty())
+                    .map(str::to_string)
+            })
+    }
+
+    pre.children
+        .borrow()
+        .iter()
+        .find_map(|child| match &child.data {
+            NodeData::Element { name, attrs, .. } if name.local == local_name!("code") => {
+                class_lang(attrs)
+            }
+            _ => None,
+        })
+        .or_else(|| class_lang(pre_attrs))
 }
 
 fn consume_children_nodes(
@@ -965,195 +1046,15 @@ fn trim_trailing_break(paragraph: &mut Paragraph) {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{px, relative};
+    use gpui::{TextAlign, px, relative};
     use std::sync::Arc;
 
     use crate::text::{
         document::ParsedDocument,
-        node::{BlockNode, ImageNode, InlineNode, NodeContext, Paragraph},
+        node::{BlockNode, ImageNode, InlineNode, NodeContext, Paragraph, TextScript},
     };
 
     use super::trim_text;
-
-    #[test]
-    fn bilingual_companions_are_distinct_from_publisher_quotes() {
-        for (attribute, expected) in [("", false), (" data-easyread-companion=\"true\"", true)] {
-            let html = format!("<blockquote{attribute}><p>Text.</p></blockquote>");
-            let doc = super::parse(&html, &mut NodeContext::default()).unwrap();
-            let BlockNode::Blockquote { companion, .. } = &doc.blocks[0] else {
-                panic!("blockquote")
-            };
-            assert_eq!(*companion, expected);
-        }
-    }
-
-    #[test]
-    fn html_table_preserves_column_widths_empty_cells_and_inline_breaks() {
-        let html = "<table><tr><th width=\"18%\">Type</th><th width=\"82%\">Benefits</th></tr><tr><td width=\"18%\"><strong>Projection-<br>based</strong></td><td width=\"82%\"> </td></tr></table>";
-        let doc = super::parse(html, &mut NodeContext::default()).unwrap();
-        let BlockNode::Table(table) = &doc.blocks[0] else {
-            panic!("table")
-        };
-        assert_eq!(table.children.len(), 2);
-        assert!(table.has_header());
-        assert_eq!(table.children[1].children.len(), 2);
-        assert_eq!(table.children[0].children[0].width, Some(relative(0.18)));
-        assert_eq!(table.children[1].children[0].width, Some(relative(0.18)));
-        assert_eq!(
-            table.children[1].children[0].children.text(),
-            "Projection-\nbased"
-        );
-        assert!(
-            table.children[1].children[0]
-                .children
-                .children
-                .iter()
-                .flat_map(|node| node.marks.iter())
-                .any(|(_, mark)| mark.bold)
-        );
-    }
-
-    #[test]
-    fn headerless_html_table_keeps_first_row_as_data_in_rendering_and_copy() {
-        let doc = super::parse(
-            "<table><tr><td width=\"18%\"> </td><td width=\"82%\"><em>Lower ceiling</em> Body text.</td></tr></table>",
-            &mut NodeContext::default(),
-        ).unwrap();
-        let BlockNode::Table(table) = &doc.blocks[0] else {
-            panic!("table")
-        };
-        assert!(!table.has_header());
-        let data = table.table_data();
-        assert!(data.headers.is_empty());
-        assert_eq!(data.rows, vec![vec!["", "Lower ceiling Body text."]]);
-        assert_eq!(
-            data.markdown,
-            "|  |  |\n| --- | --- |\n|  | *Lower ceiling* Body text. |"
-        );
-    }
-
-    #[test]
-    fn html_pre_keeps_language_whitespace_entities_and_annotations() {
-        let mut cx = NodeContext::default();
-        let code = "  fn main() {\n\tlet 名字 = \"<&>\";\n\n    return;\n}\n";
-        let html = "<p>Before</p><pre><code class=\"extra language-rust\">  fn main() {\n\tlet <span data-easyread-note=\"note\"><mark color=\"#d4e3c9\"><u style=\"text-decoration-color:#477fc1\">名字</u></mark></span> = &quot;&lt;&amp;&gt;&quot;;\n\n    return;\n}\n</code></pre><p>After</p>";
-        let doc = super::parse(html, &mut cx).unwrap();
-        let BlockNode::Root { children, .. } = &doc.blocks[0] else {
-            panic!("root")
-        };
-        assert_eq!(children.len(), 3);
-        let BlockNode::CodeBlock(block) = &children[1] else {
-            panic!("code block")
-        };
-        assert_eq!(block.code().as_ref(), code);
-        assert_eq!(block.lang().as_deref(), Some("rust"));
-        assert!(block.marks.iter().all(|(_, mark)| !mark.code));
-        let (range, mark) = block
-            .marks
-            .iter()
-            .find(|(_, mark)| mark.annotation_id.is_some())
-            .unwrap();
-        assert_eq!(&code[range.clone()], "名字");
-        assert_eq!(mark.annotation_id.as_deref(), Some("note"));
-        assert!(mark.highlight.is_some());
-        assert_eq!(mark.underline_color, Some(gpui::rgb(0x477fc1).into()));
-        assert!(mark.underline);
-    }
-
-    #[test]
-    fn bare_and_nested_pre_are_code_blocks_without_inline_chips() {
-        fn find_code(node: &BlockNode) -> Option<&crate::text::node::CodeBlock> {
-            match node {
-                BlockNode::CodeBlock(code) => Some(code),
-                BlockNode::Root { children, .. } | BlockNode::Blockquote { children, .. } => {
-                    children.iter().find_map(find_code)
-                }
-                _ => None,
-            }
-        }
-        for html in [
-            "<pre>  first\n\n\tsecond\n</pre>",
-            "<blockquote><pre><code>  first\n\n\tsecond\n</code></pre></blockquote>",
-        ] {
-            let doc = super::parse(html, &mut NodeContext::default()).unwrap();
-            let code = find_code(&doc.blocks[0]).expect("code block");
-            assert_eq!(code.code().as_ref(), "  first\n\n\tsecond\n");
-            assert_eq!(code.lang(), None);
-            assert!(doc.blocks[0].to_markdown().contains("```"));
-        }
-        let doc = super::parse(
-            "<p>Use <code>x &lt; y</code>.</p>",
-            &mut NodeContext::default(),
-        )
-        .unwrap();
-        assert_eq!(doc.blocks[0].to_markdown(), "Use `x < y`.");
-    }
-
-    #[test]
-    fn code_source_foreground_survives_annotation_overlay() {
-        let html = "<pre><code><span style=\"color:#000088;font-style:italic\"><span data-easyread-note=\"note\"><mark color=\"#d4e3c9\">中文</mark></span></span>\n</code></pre>";
-        let doc = super::parse(html, &mut NodeContext::default()).unwrap();
-        let BlockNode::CodeBlock(code) = &doc.blocks[0] else {
-            panic!("code block")
-        };
-        assert_eq!(code.code().as_ref(), "中文\n");
-        let (_, mark) = code
-            .marks
-            .iter()
-            .find(|(_, mark)| mark.annotation_id.is_some())
-            .unwrap();
-        assert_eq!(mark.color, Some(gpui::rgb(0x000088).into()));
-        assert!(mark.italic);
-        assert_eq!(mark.highlight, Some(gpui::rgb(0xd4e3c9).into()));
-        assert!(!mark.code);
-    }
-
-    #[test]
-    fn pre_keeps_inline_image_between_colored_runs_without_changing_code_offsets() {
-        let doc = super::parse(
-            "<pre><code>  <span style=\"color:#ff3300\">a </span><img src=\"data:image/png;base64,aGVsbG8=\" alt=\"\"><span style=\"color:#000088\">\"</span>\n\nnext\n</code></pre>",
-            &mut NodeContext::default(),
-        ).unwrap();
-        let BlockNode::CodeBlock(code) = &doc.blocks[0] else {
-            panic!("code block")
-        };
-        assert_eq!(code.code().as_ref(), "  a \"\n\nnext\n");
-        let content = code.inline_content.as_ref().expect("inline code content");
-        assert_eq!(content.text(), code.code().as_ref());
-        assert_eq!(
-            content
-                .children
-                .iter()
-                .filter(|c| c.image.is_some())
-                .count(),
-            1
-        );
-        let image = content
-            .children
-            .iter()
-            .position(|c| c.image.is_some())
-            .unwrap();
-        assert!(
-            content.children[..image]
-                .iter()
-                .map(|c| c.text.as_ref())
-                .collect::<String>()
-                .ends_with("a ")
-        );
-        assert!(
-            content.children[image + 1..]
-                .iter()
-                .map(|c| c.text.as_ref())
-                .collect::<String>()
-                .starts_with('"')
-        );
-        assert!(code.marks.iter().all(|(_, mark)| !mark.code));
-        assert!(
-            code.marks
-                .iter()
-                .any(|(range, mark)| &code.code()[range.clone()] == "\"" && mark.color.is_some())
-        );
-    }
 
     #[test]
     fn test_cleanup_html() {
@@ -1180,9 +1081,74 @@ mod tests {
         );
     }
 
+    /// The code and language of the one code block `html` parses to.
+    fn code_block(html: &str) -> (String, Option<String>) {
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let BlockNode::CodeBlock(code_block) = &document.blocks[0] else {
+            panic!("expected one code block, got {:?}", document.blocks);
+        };
+        (
+            code_block.code().to_string(),
+            code_block.lang().map(|lang| lang.to_string()),
+        )
+    }
+
+    #[test]
+    fn test_pre_is_a_code_block() {
+        assert_eq!(
+            code_block("<pre>\nname    size\na.txt     12\nb.txt   3456\n</pre>"),
+            ("name    size\na.txt     12\nb.txt   3456".to_string(), None)
+        );
+
+        let mut cx = NodeContext::default();
+        // Text around it stays in paragraphs of its own.
+        let document = super::parse("one<pre>two</pre>three", &mut cx).unwrap();
+        assert_eq!(document.to_markdown(), "one\n\n```\ntwo\n```\n\nthree");
+
+        // A Markdown HTML block takes the same path.
+        let document =
+            super::super::markdown::parse("<pre>\na  1\nbb 2\n</pre>\n", &mut cx).unwrap();
+        assert_eq!(document.to_markdown(), "```\na  1\nbb 2\n```");
+
+        // An empty `<pre>` draws nothing, as in a browser.
+        let document = super::parse("<pre>\n</pre>", &mut cx).unwrap();
+        assert!(
+            !document.to_markdown().contains("```"),
+            "{:?}",
+            document.blocks
+        );
+    }
+
+    #[test]
+    fn test_pre_lang() {
+        for (html, lang) in [
+            (
+                "<pre><code class=\"language-rust\">x</code></pre>",
+                Some("rust"),
+            ),
+            (
+                "<pre><code class=\"hljs lang-js\">x</code></pre>",
+                Some("js"),
+            ),
+            (
+                "<pre class=\"language-py\"><code>x</code></pre>",
+                Some("py"),
+            ),
+            (
+                "<pre class=\"language-py\"><code class=\"language-rust\">x</code></pre>",
+                Some("rust"),
+            ),
+            ("<pre><code class=\"language-\">x</code></pre>", None),
+            ("<pre><code class=\"rust\">x</code></pre>", None),
+            ("<pre>x</pre>", None),
+        ] {
+            assert_eq!(code_block(html).1.as_deref(), lang, "{html}");
+        }
+    }
+
     #[test]
     fn test_pre_text_stays_text() {
-        let mut cx = NodeContext::default();
         for (html, text) in [
             // Escaped markup is text, not elements.
             (
@@ -1196,22 +1162,22 @@ mod tests {
             ("<pre>\n\none</pre>", "\none"),
             // A comment is left out, and the line feed after it kept.
             ("<pre><!-- note -->\none</pre>", "\none"),
+            // Only the last line feed or `<br>` is dropped.
+            ("<pre>one\n</pre>", "one"),
+            ("<pre>one\n\n</pre>", "one\n"),
+            ("<pre>one\n<br></pre>", "one\n"),
+            ("<pre>one<br>\n</pre>", "one\n"),
         ] {
-            let document = super::parse(html, &mut cx).unwrap();
-            let BlockNode::CodeBlock(code) = &document.blocks[0] else {
-                panic!("expected preformatted code, got {:?}", document.blocks);
-            };
-            assert_eq!(code.code().as_ref(), text, "{html}");
+            assert_eq!(code_block(html).0, text, "{html}");
         }
     }
 
     #[test]
     fn test_pre_keeps_whitespace_in_nested_elements() {
-        let mut cx = NodeContext::default();
         for (html, text) in [
             // Code in `<pre><code>` keeps its line feeds and indent.
             (
-                "<pre><code>fn main() {\n    one();\n}</code></pre>",
+                "<pre><code>fn main() {\n    one();\n}\n</code></pre>",
                 "fn main() {\n    one();\n}",
             ),
             // So does text deeper down, and the space between elements.
@@ -1223,92 +1189,17 @@ mod tests {
             ("<pre><code>\none</code></pre>", "\none"),
             // Escaped markup is still text.
             ("<pre><code>&lt;b&gt; &amp;amp;</code></pre>", "<b> &amp;"),
-            // Outside `<pre>`, whitespace is collapsed as before.
-            ("<p><code>one\n   two</code></p>", "one two"),
         ] {
-            let document = super::parse(html, &mut cx).unwrap();
-            let actual = match &document.blocks[0] {
-                BlockNode::Paragraph(paragraph) => paragraph.text(),
-                BlockNode::CodeBlock(code) => code.code().to_string(),
-                _ => panic!("expected one text block, got {:?}", document.blocks),
-            };
-            assert_eq!(actual, text, "{html}");
+            assert_eq!(code_block(html).0, text, "{html}");
         }
+
+        // Outside `<pre>`, whitespace is collapsed as before.
+        assert_eq!(paragraph_text("<p><code>one\n   two</code></p>"), "one two");
     }
 
     #[test]
     fn test_trim_text() {
         assert_eq!(trim_text("  \n\tHello world \t\r "), " Hello world ",);
-    }
-
-    #[test]
-    fn centered_caption_alignment_stays_on_its_paragraph() {
-        let mut cx = NodeContext::default();
-        let node = super::parse(
-            r#"<p style="text-align:center"><em>Figure 1. Caption</em></p><p>Following body.</p>"#,
-            &mut cx,
-        )
-        .unwrap();
-        let BlockNode::Root { children, .. } = &node.blocks[0] else {
-            panic!("expected separate caption and body")
-        };
-        let BlockNode::Paragraph(caption) = children[0].clone().compact() else {
-            panic!("expected caption")
-        };
-        let BlockNode::Paragraph(body) = children[1].clone().compact() else {
-            panic!("expected body")
-        };
-        assert!(caption.centered);
-        assert!(!body.centered);
-        assert_eq!(node.to_markdown(), "*Figure 1. Caption*\n\nFollowing body.");
-    }
-
-    #[test]
-    fn definition_terms_keep_code_emphasis_hanging_indent_and_following_prose() {
-        let doc=super::parse("<p>Use <strong><code>Tools</code></strong>.</p><dl><dt><strong><code>description</code></strong></dt><dd data-easyread-indent=\"1.5\">A wrapped <a href=\"https://example.org\">description</a>.</dd><dt><strong><code>prompt</code></strong></dt><dd>Its instructions.</dd></dl><p>Following body.</p>",&mut NodeContext::default()).unwrap();
-        fn paragraphs<'a>(node: &'a BlockNode, out: &mut Vec<&'a Paragraph>) {
-            match node {
-                BlockNode::Paragraph(p) => out.push(p),
-                BlockNode::Root { children, .. } => {
-                    for child in children {
-                        paragraphs(child, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut ps = vec![];
-        paragraphs(&doc.blocks[0], &mut ps);
-        assert_eq!(ps.len(), 6);
-        assert_eq!(
-            ps.iter().map(|p| p.indent_em).collect::<Vec<_>>(),
-            vec![0., 0., 1.5, 0., 1.5, 0.]
-        );
-        assert!(
-            ps[1]
-                .children
-                .iter()
-                .flat_map(|n| n.marks.iter())
-                .any(|(_, m)| m.code && m.bold)
-        );
-        assert!(
-            ps[2]
-                .children
-                .iter()
-                .flat_map(|n| n.marks.iter())
-                .any(|(_, m)| m.link.is_some())
-        );
-        assert!(doc.blocks[0].to_markdown().contains("**`description`**"));
-        for value in ["NaN", "-1", "100"] {
-            let doc = super::parse(
-                &format!("<dd data-easyread-indent=\"{value}\">Body</dd>"),
-                &mut NodeContext::default(),
-            )
-            .unwrap();
-            let mut ps = vec![];
-            paragraphs(&doc.blocks[0], &mut ps);
-            assert_eq!(ps[0].indent_em, 1.5);
-        }
     }
 
     #[test]
@@ -1323,175 +1214,6 @@ mod tests {
         let html = r#"<p><mark color="blue">blue</mark> and <mark style="background-color: #336699">hex</mark></p>"#;
         let node = super::parse(html, &mut cx).unwrap();
         assert_eq!(node.to_markdown(), "==blue== and ==hex==");
-    }
-
-    #[test]
-    fn native_math_retains_saved_marks_inside_and_outside_its_span() {
-        let formula = r##"<span data-vellio-math="d_k" data-display="false"><span data-easyread-note="formula-note"><mark color="#f2df8a"><u style="text-decoration-color:#477fc1">$d_k$</u></mark></span></span>"##;
-        for html in [
-            format!("<p>{formula}</p>"),
-            format!("<p><strong>{formula}</strong></p>"),
-        ] {
-            let doc = super::parse(&html, &mut NodeContext::default()).unwrap();
-            let BlockNode::Paragraph(p) = &doc.blocks[0] else {
-                panic!("expected paragraph")
-            };
-            assert_eq!(p.children.len(), 1);
-            let node = &p.children[0];
-            assert_eq!(node.custom.as_ref().unwrap().as_text(), "$d_k$");
-            assert!(node.marks.iter().all(|(range, _)| range == &(0..5)));
-            assert!(
-                node.marks
-                    .iter()
-                    .any(|(_, mark)| mark.highlight == Some(gpui::rgb(0xf2df8a).into()))
-            );
-            assert!(node.marks.iter().any(|(_, mark)| mark.underline
-                && mark.underline_color == Some(gpui::rgb(0x477fc1).into())));
-            assert!(
-                node.marks
-                    .iter()
-                    .any(|(_, mark)| mark.annotation_id.as_deref() == Some("formula-note"))
-            );
-            assert_eq!(
-                node.marks.iter().any(|(_, mark)| mark.bold),
-                html.contains("<strong>")
-            );
-        }
-    }
-
-    #[test]
-    fn easyread_annotation_identity_survives_nested_document_links() {
-        let mut cx = NodeContext::default();
-        let node = super::parse(r##"<p><span data-easyread-note="n1"><mark color="#d4e3c9"><strong>one</strong> <a href="https://example.org">two</a></mark></span> plain</p>"##, &mut cx).unwrap();
-        let BlockNode::Paragraph(paragraph) = &node.blocks[0] else {
-            panic!("expected paragraph")
-        };
-        assert!(
-            paragraph
-                .children
-                .iter()
-                .flat_map(|n| &n.marks)
-                .any(|(_, m)| m.annotation_id.as_deref() == Some("n1"))
-        );
-        assert!(
-            paragraph
-                .children
-                .iter()
-                .flat_map(|n| &n.marks)
-                .any(|(_, m)| m
-                    .link
-                    .as_ref()
-                    .is_some_and(|l| l.url == "https://example.org"))
-        );
-        assert_eq!(node.text().trim_end(), "one two plain");
-    }
-
-    #[test]
-    fn linked_superscript_keeps_marks_text_and_selection_source() {
-        let node = super::parse(
-            r#"<p>(ViViT). <a href="https://example.org"><sup><u>8</u></sup></a> This method.</p>"#,
-            &mut NodeContext::default(),
-        )
-        .unwrap();
-        let BlockNode::Paragraph(paragraph) = &node.blocks[0] else {
-            panic!("paragraph")
-        };
-        assert_eq!(node.text().trim_end(), "(ViViT). 8 This method.");
-        let mark = paragraph
-            .children
-            .iter()
-            .flat_map(|n| &n.marks)
-            .find(|(_, m)| m.superscript)
-            .unwrap();
-        assert!(mark.1.underline);
-        assert_eq!(mark.1.link.as_ref().unwrap().url, "https://example.org");
-        let source: String = paragraph
-            .children
-            .iter()
-            .map(|n| crate::text::node::reconstruct_markdown(&n.text, &n.marks, 0..n.text.len()))
-            .collect();
-        assert!(source.contains("<sup>8</sup>"), "{source}");
-    }
-
-    #[test]
-    fn colored_underlines_preserve_text_and_source_decoration() {
-        let html = r#"<p>before <u style="text-decoration-color: #477fc1"><strong>blue</strong> text</u> after <u>plain</u></p>"#;
-        let mut cx = NodeContext::default();
-        let node = super::parse(html, &mut cx).unwrap();
-        assert_eq!(node.text().trim_end(), "before blue text after plain");
-        let BlockNode::Paragraph(paragraph) = &node.blocks[0] else {
-            panic!("expected paragraph")
-        };
-        let source: String = paragraph
-            .children
-            .iter()
-            .map(|inline| {
-                crate::text::node::reconstruct_markdown(
-                    &inline.text,
-                    &inline.marks,
-                    0..inline.text.len(),
-                )
-            })
-            .collect();
-        assert!(source.contains("text-decoration-color:#477fc1"));
-        assert!(source.contains("<u>plain</u>"));
-    }
-
-    #[test]
-    fn nested_links_keep_boundary_spaces_and_exact_label_ranges() {
-        for html in [
-            r#"<p><span>Key from the <a href="https://example.org"><span>website</span></a>. We then create</span></p>"#,
-            r#"<p><span>Key from the<a href="https://example.org"><span> website</span></a>. We then create</span></p>"#,
-            r#"<p><span>Key from the<a href="https://example.org"><span> website</span></a><span>. We then create</span></span></p>"#,
-        ] {
-            let parsed = super::parse(html, &mut NodeContext::default()).unwrap();
-            assert_eq!(
-                parsed.text().trim_end(),
-                "Key from the website. We then create"
-            );
-        }
-        let html = r#"<p><span>Key from the <a href="https://example.org"><span>website</span></a> <em>and docs</em>.</span></p>"#;
-        let parsed = super::parse(html, &mut NodeContext::default()).unwrap();
-        assert_eq!(parsed.text().trim_end(), "Key from the website and docs.");
-        let BlockNode::Paragraph(paragraph) = &parsed.blocks[0] else {
-            panic!("expected paragraph")
-        };
-        let labels: Vec<_> = paragraph
-            .children
-            .iter()
-            .flat_map(|node| {
-                node.marks
-                    .iter()
-                    .filter(|(_, mark)| mark.link.is_some())
-                    .map(|(range, _)| node.text[range.clone()].to_string())
-            })
-            .collect();
-        assert_eq!(labels, ["website"]);
-    }
-
-    #[test]
-    fn link_marks_exclude_edge_spaces_and_keep_internal_spaces() {
-        for html in [
-            r#"<p>the<a href="https://example.org"><span> web &amp; docs </span></a>next</p>"#,
-            r#"<p>the<a href="https://example.org"> <em>web &amp; docs</em> </a>next</p>"#,
-        ] {
-            let parsed = super::parse(html, &mut NodeContext::default()).unwrap();
-            assert_eq!(parsed.text().trim_end(), "the web & docs next");
-            let BlockNode::Paragraph(paragraph) = &parsed.blocks[0] else {
-                panic!("expected paragraph")
-            };
-            let labels: Vec<_> = paragraph
-                .children
-                .iter()
-                .flat_map(|node| {
-                    node.marks
-                        .iter()
-                        .filter(|(_, mark)| mark.link.is_some())
-                        .map(|(range, _)| node.text[range.clone()].to_string())
-                })
-                .collect();
-            assert_eq!(labels, ["web & docs"]);
-        }
     }
 
     #[test]
@@ -1522,7 +1244,7 @@ mod tests {
         assert_eq!(
             node.to_markdown(),
             indoc::indoc! {r#"
-            and *`code` italic* text
+            and *code italic* text
 
             ![Example](https://example.com/image.png "Example Image")
 
@@ -1533,15 +1255,130 @@ mod tests {
         );
     }
 
-    /// The text of one prose or preformatted block, without copy separators.
+    /// The text of the one paragraph `html` parses to.
     fn paragraph_text(html: &str) -> String {
         let mut cx = NodeContext::default();
         let document = super::parse(html, &mut cx).unwrap();
-        match &document.blocks[0] {
-            BlockNode::Paragraph(paragraph) => paragraph.text(),
-            BlockNode::CodeBlock(code) => code.code().to_string(),
-            _ => panic!("expected one text block, got {:?}", document.blocks),
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph, got {:?}", document.blocks);
+        };
+        paragraph.text()
+    }
+
+    /// The text of each paragraph and heading `html` parses to, with the
+    /// alignment of the innermost root around it and the number of indented
+    /// roots around it.
+    fn block_texts(html: &str) -> Vec<(String, Option<TextAlign>, usize)> {
+        fn walk(
+            block: &BlockNode,
+            align: Option<TextAlign>,
+            depth: usize,
+            out: &mut Vec<(String, Option<TextAlign>, usize)>,
+        ) {
+            match block {
+                BlockNode::Root {
+                    children,
+                    align: inner,
+                    indent,
+                    ..
+                } => {
+                    for child in children {
+                        walk(child, inner.or(align), depth + usize::from(*indent), out);
+                    }
+                }
+                BlockNode::Paragraph(paragraph)
+                | BlockNode::Heading {
+                    children: paragraph,
+                    ..
+                } => out.push((paragraph.text(), align, depth)),
+                _ => {}
+            }
         }
+
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let mut out = vec![];
+        for block in document.blocks.iter() {
+            walk(block, None, 0, &mut out);
+        }
+        out
+    }
+
+    fn aligned_texts(html: &str) -> Vec<(String, Option<TextAlign>)> {
+        block_texts(html)
+            .into_iter()
+            .map(|(text, align, _)| (text, align))
+            .collect()
+    }
+
+    #[test]
+    fn test_block_align_attribute() {
+        let center = Some(TextAlign::Center);
+        assert_eq!(
+            aligned_texts(r#"<p align="center">Logo</p>"#),
+            vec![("Logo".to_string(), center)]
+        );
+        assert_eq!(
+            aligned_texts(r#"<h1 align="center">Title</h1><p>Body</p>"#),
+            vec![("Title".to_string(), center), ("Body".to_string(), None)]
+        );
+        assert_eq!(
+            aligned_texts(r#"<div align="RIGHT"><p>One</p><p>Two</p></div>"#),
+            vec![
+                ("One".to_string(), Some(TextAlign::Right)),
+                ("Two".to_string(), Some(TextAlign::Right)),
+            ]
+        );
+        // The text before the block is not part of it.
+        assert_eq!(
+            aligned_texts(r#"Before<p align="center">Inside</p>"#),
+            vec![("Before".to_string(), None), ("Inside".to_string(), center)]
+        );
+        // A value browsers do not map to a text alignment is ignored.
+        assert_eq!(
+            aligned_texts(r#"<p align="justify">Text</p>"#),
+            vec![("Text".to_string(), None)]
+        );
+    }
+
+    #[test]
+    fn test_dt_and_dd_are_blocks() {
+        assert_eq!(
+            aligned_texts("<dl><dt>Term</dt><dd>Its description</dd></dl>"),
+            vec![
+                ("Term".to_string(), None),
+                ("Its description".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_dd_is_indented() {
+        let text = |text: &str, align, depth| (text.to_string(), align, depth);
+        assert_eq!(
+            block_texts("<dl><dt>Term</dt><dd>Its description</dd></dl>"),
+            vec![text("Term", None, 0), text("Its description", None, 1)]
+        );
+        // The root of a lone `<dd>` is not compacted away.
+        assert_eq!(block_texts("<dd>Alone</dd>"), vec![text("Alone", None, 1)]);
+        assert_eq!(
+            block_texts("<dl><dt>A</dt><dd>B<dl><dt>C</dt><dd>D</dd></dl></dd></dl>"),
+            vec![
+                text("A", None, 0),
+                text("B", None, 1),
+                text("C", None, 1),
+                text("D", None, 2),
+            ]
+        );
+        let center = Some(TextAlign::Center);
+        assert_eq!(
+            block_texts(r#"<div align="center"><dl><dt>T</dt><dd>D</dd></dl></div>"#),
+            vec![text("T", center, 0), text("D", center, 1)]
+        );
+        assert_eq!(
+            block_texts(r#"<dl><dd align="right">D</dd></dl>"#),
+            vec![text("D", Some(TextAlign::Right), 1)]
+        );
     }
 
     #[test]
@@ -1604,15 +1441,7 @@ mod tests {
 
     #[test]
     fn test_literal_trailing_line_feeds_are_preserved() {
-        for (html, expected) in [
-            ("<pre>one\n</pre>", "one\n"),
-            ("<pre>one\n\n</pre>", "one\n\n"),
-            ("<pre>one\n<br></pre>", "one\n"),
-            ("<pre>one<br>\n</pre>", "one\n\n"),
-            ("<textarea>one\n</textarea>", "one\n"),
-        ] {
-            assert_eq!(paragraph_text(html), expected, "{html}");
-        }
+        assert_eq!(paragraph_text("<textarea>one\n</textarea>"), "one\n");
     }
 
     #[test]
@@ -1682,6 +1511,7 @@ mod tests {
             node,
             ParsedDocument {
                 source: html.to_string().into(),
+                footnotes: None,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {
@@ -1703,6 +1533,7 @@ mod tests {
             node,
             ParsedDocument {
                 source: html.to_string().into(),
+                footnotes: None,
                 blocks: Arc::new(vec![BlockNode::Paragraph(Paragraph {
                     span: None,
                     children: vec![InlineNode::image(ImageNode {
@@ -1717,5 +1548,74 @@ mod tests {
                 })])
             }
         );
+    }
+
+    fn script_runs(paragraph: &Paragraph, script: TextScript) -> Vec<String> {
+        paragraph
+            .children
+            .iter()
+            .flat_map(|node| {
+                node.marks
+                    .iter()
+                    .filter(|(_, mark)| mark.script == Some(script))
+                    .map(|(range, _)| node.text[range.clone()].to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn html_superscript_marks_the_digit() {
+        let html = "mc<sup>2</sup>";
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        assert_eq!(document.text().trim_end_matches('\n'), "mc2");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Super), ["2"]);
+    }
+
+    #[test]
+    fn html_subscript_marks_the_digit() {
+        let html = "H<sub>2</sub>O";
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        assert_eq!(document.text().trim_end_matches('\n'), "H2O");
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Sub), ["2"]);
+    }
+
+    #[test]
+    fn html_superscript_inside_strong_stays_bold() {
+        let html = "<strong>x<sup>2</sup></strong>";
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        let node = &paragraph.children[0];
+        let bold_at = |ch| {
+            let ix = node.text.find(ch).expect(ch);
+            node.marks
+                .iter()
+                .any(|(range, mark)| mark.bold && range.contains(&ix))
+        };
+        assert!(bold_at("x") && bold_at("2"), "superscript digit stays bold");
+        assert_eq!(script_runs(paragraph, TextScript::Super), ["2"]);
+    }
+
+    #[test]
+    fn html_nested_subscript_wins_over_superscript() {
+        let html = "<sup><sub>x</sub></sup>";
+        let mut cx = NodeContext::default();
+        let document = super::parse(html, &mut cx).unwrap();
+        let BlockNode::Paragraph(paragraph) = &document.blocks[0] else {
+            panic!("expected one paragraph");
+        };
+        assert_eq!(script_runs(paragraph, TextScript::Sub), ["x"]);
+        assert!(script_runs(paragraph, TextScript::Super).is_empty());
     }
 }

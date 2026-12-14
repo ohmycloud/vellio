@@ -2,9 +2,9 @@
 use crate::input::Copy;
 use crate::{StyledExt, TextSelectionLayer};
 use gpui::{
-    AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Div, Entity, Global,
+    Action, AnyElement, AnyView, App, AppContext, ClipboardItem, Context, Div, Entity, Global,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Render, Stateful, StyleRefinement,
-    Styled, Window, actions, div,
+    Styled, Subscription, Window, actions, div, prelude::FluentBuilder as _,
 };
 use std::{any::TypeId, rc::Rc};
 
@@ -22,15 +22,20 @@ fn advance_focus(window: &mut Window, cx: &mut App, advance: fn(&mut Window, &mu
     };
 
     advance(window, cx);
-    let first_candidate = window.focused(cx);
+    // GPUI's tab order can cycle short of the whole window (a stop whose
+    // previous stop is itself), so the walk ends at the first repeated stop,
+    // not only on a return to the one it began with.
+    let mut visited = Vec::new();
     while !container.contains_focused(window, cx) {
-        advance(window, cx);
-        if window.focused(cx) == first_candidate {
-            // The trap has no rendered tab stops. Its own handle remains a
+        let focused = window.focused(cx);
+        if visited.contains(&focused) {
+            // No tab stop in the trap is reachable. Its own handle remains a
             // safe focus target even when excluded from ordinary tab order.
             container.focus(window, cx);
             break;
         }
+        visited.push(focused);
+        advance(window, cx);
     }
 }
 
@@ -95,12 +100,25 @@ pub trait RootPlugin: Render + Sized {
     ) -> impl IntoElement {
         surface
     }
+
+    /// Whether this plugin's overlay currently presents anything, such as an
+    /// open dialog or a visible toast.
+    ///
+    /// While the GPUI Inspector is picking, every element is pickable, so an
+    /// empty full-window overlay would cover the application content. Root
+    /// collapses the overlay container of a plugin that returns `false` during
+    /// picking only; normal rendering and hit testing are unaffected. The
+    /// default keeps the overlay in place.
+    fn has_open_layers(&self, _cx: &App) -> bool {
+        true
+    }
 }
 
 type PluginFactory = Rc<dyn Fn(&mut Window, &mut Context<Root>) -> Plugin>;
 type Prepare = Rc<dyn Fn(&mut Window, &mut App)>;
 type SurfaceStyle = Rc<dyn Fn(&mut Stateful<Div>, &mut Window, &mut App)>;
 type Decorate = Rc<dyn Fn(AnyElement, &Root, &mut Window, &mut App) -> AnyElement>;
+type HasOpenLayers = Rc<dyn Fn(&App) -> bool>;
 #[derive(Default)]
 struct PluginRegistry(Vec<(TypeId, PluginFactory)>);
 impl Global for PluginRegistry {}
@@ -109,6 +127,7 @@ struct Plugin {
     prepare: Prepare,
     style: SurfaceStyle,
     decorate: Decorate,
+    has_open_layers: HasOpenLayers,
 }
 
 /// The window's content and overlay host, independent of any styled component library.
@@ -116,6 +135,11 @@ pub struct Root {
     view: AnyView,
     style: StyleRefinement,
     plugins: Vec<Plugin>,
+    /// Runs Tab and Shift-Tab while nothing in the window is focused. GPUI
+    /// dispatches a keystroke from the focused element, or from the window's
+    /// root element when nothing is focused, which is above the root's key
+    /// context, so the bindings below match nothing there.
+    _unfocused_tab: Subscription,
 }
 
 impl Root {
@@ -144,6 +168,7 @@ impl Root {
             let prepare = entity.clone();
             let style = entity.clone();
             let decorate = entity.clone();
+            let has_open_layers = entity.clone();
             Plugin {
                 view: entity.into(),
                 prepare: Rc::new(move |window, cx| {
@@ -157,6 +182,7 @@ impl Root {
                         state.decorate(surface, root, window, cx).into_any_element()
                     })
                 }),
+                has_open_layers: Rc::new(move |cx| has_open_layers.read(cx).has_open_layers(cx)),
             }
         });
         let plugins = &mut cx.global_mut::<PluginRegistry>().0;
@@ -174,6 +200,30 @@ impl Root {
             .try_global::<PluginRegistry>()
             .map(|e| e.0.clone())
             .unwrap_or_default();
+        let window_handle = window.window_handle();
+        let unfocused_tab = cx.observe_keystrokes(move |_, event, window, cx| {
+            // Only a key no binding took, in this window, with nothing focused.
+            if event.action.is_some()
+                || window.window_handle() != window_handle
+                || window.focused(cx).is_some()
+            {
+                return;
+            }
+            let bound_to = |action: &dyn Action, cx: &App| {
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_action(action)
+                    .any(|binding| {
+                        binding.match_keystrokes(std::slice::from_ref(&event.keystroke))
+                            == Some(false)
+                    })
+            };
+            if bound_to(&Tab, cx) {
+                advance_focus(window, cx, Window::focus_next);
+            } else if bound_to(&TabPrev, cx) {
+                advance_focus(window, cx, Window::focus_prev);
+            }
+        });
         Self {
             view: view.into(),
             style: StyleRefinement::default(),
@@ -181,6 +231,7 @@ impl Root {
                 .into_iter()
                 .map(|(_, build)| build(window, cx))
                 .collect(),
+            _unfocused_tab: unfocused_tab,
         }
     }
 
@@ -240,9 +291,12 @@ impl Styled for Root {
 }
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "test-support")]
+        crate::test_support::begin_frame(window);
         for plugin in &self.plugins {
             (plugin.prepare)(window, cx);
         }
+        let picking = window.is_inspector_picking(cx);
         let mut content = div()
             .id("root")
             .key_context(CONTEXT)
@@ -253,12 +307,21 @@ impl Render for Root {
             .size_full()
             .child(TextSelectionLayer)
             .child(self.view.clone())
-            .child(
+            .children(self.plugins.iter().map(|plugin| {
+                // An idle overlay collapses while the Inspector picks, so the
+                // pick reaches application content rather than its container.
+                let collapse = picking && !(plugin.has_open_layers)(cx);
                 div()
                     .absolute()
-                    .inset_0()
-                    .children(self.plugins.iter().map(|plugin| plugin.view.clone())),
-            );
+                    .map(|this| {
+                        if collapse {
+                            this.size_0()
+                        } else {
+                            this.inset_0()
+                        }
+                    })
+                    .child(plugin.view.clone())
+            }));
         for plugin in &self.plugins {
             (plugin.style)(&mut content, window, cx);
         }
@@ -427,6 +490,37 @@ mod tests {
         assert_eq!(background_focuses.get(), 0);
     }
 
+    thread_local! {
+        static SCRIPTED_STOPS: std::cell::RefCell<Vec<FocusHandle>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Moves focus to the next scripted stop, in place of `focus_prev`. Running
+    /// out fails the test, so a search that never stops cannot hang it.
+    fn scripted_advance(window: &mut Window, cx: &mut App) {
+        SCRIPTED_STOPS
+            .with(|stops| stops.borrow_mut().pop())
+            .expect("the search kept advancing after a stop repeated")
+            .focus(window, cx);
+    }
+
+    #[gpui::test]
+    fn focus_trap_search_ends_at_a_short_cycle_on_its_container(cx: &mut TestAppContext) {
+        let (cx, container, controls, background, _) = trap_harness(cx, 2);
+        cx.update(|window, cx| {
+            controls[0].focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        // A tab order in which the second stop is its own neighbor never
+        // returns to the first. Popped from the end: first, second, second.
+        let (first, second) = (background[0].clone(), background[1].clone());
+        SCRIPTED_STOPS.with(|stops| *stops.borrow_mut() = vec![second.clone(), second, first]);
+
+        cx.update(|window, cx| advance_focus(window, cx, scripted_advance));
+        assert_trapped_focus(cx, &container, &container);
+        assert!(SCRIPTED_STOPS.with(|stops| stops.borrow().is_empty()));
+    }
+
     #[gpui::test]
     fn inactive_focus_trap_does_not_capture_background_navigation(cx: &mut TestAppContext) {
         let (cx, _, _, background, background_focuses) = trap_harness(cx, 2);
@@ -573,5 +667,50 @@ mod tests {
                 assert_trapped_focus(cx, &containers[index], &controls[index][1]);
             }
         }
+    }
+    struct BottomBarDemo {
+        bar: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    }
+
+    impl Render for BottomBarDemo {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let bar = self.bar.clone();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().w_full())
+                .child(
+                    div().h(px(40.)).w_full().child(
+                        gpui::canvas(move |bounds, _, _| bar.set(Some(bounds)), |_, _, _, _| {})
+                            .size_full(),
+                    ),
+                )
+        }
+    }
+
+    /// #3857: a `size_full` view inside `Root` fills the window height, so a
+    /// bar at the end of a column sits at the window's bottom edge.
+    #[gpui::test]
+    fn size_full_view_fills_window_height(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let bar = Rc::new(Cell::new(None));
+        let (_, cx) = cx.add_window_view({
+            let bar = bar.clone();
+            move |window, cx| {
+                let view = cx.new(|_| BottomBarDemo { bar });
+                Root::new(view, window, cx)
+            }
+        });
+        let viewport = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.viewport_size()
+        });
+        let bounds = bar.get().expect("bar painted");
+        assert_eq!(
+            bounds.bottom(),
+            viewport.height,
+            "bar at {bounds:?}, viewport {viewport:?}"
+        );
     }
 }

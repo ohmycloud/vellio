@@ -35,8 +35,8 @@ fn decorate_impl(html: &str, notes: &[Value], interactive: bool) -> String {
             let updated = n["updated"]
                 .as_str()
                 .or_else(|| n["created"].as_str())
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|t| t.timestamp_millis())
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+                .map(|t| t.as_millisecond())
                 .unwrap_or(0);
             Some((
                 range,

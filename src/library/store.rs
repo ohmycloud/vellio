@@ -1,6 +1,6 @@
 //! Local, schema-2 compatible library. All mutation paths preserve unknown JSON fields.
 use anyhow::{Context, Result, bail, ensure};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,7 +13,7 @@ use std::{
 use uuid::Uuid;
 
 pub fn now() -> String {
-    Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    format!("{:.3}", Timestamp::now())
 }
 pub fn read_json(path: &Path, default: Value) -> Result<Value> {
     match fs::read(path) {
@@ -558,10 +558,7 @@ fn required<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 fn newer(at: &str, old: &Value, key: &str) -> bool {
     let previous = old[key].as_str().unwrap_or("");
-    match (
-        chrono::DateTime::parse_from_rfc3339(at),
-        chrono::DateTime::parse_from_rfc3339(previous),
-    ) {
+    match (at.parse::<Timestamp>(), previous.parse::<Timestamp>()) {
         (Ok(a), Ok(b)) => a >= b,
         _ => at >= previous,
     }

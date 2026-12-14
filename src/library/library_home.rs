@@ -145,11 +145,9 @@ pub fn summary(id: &str, state: &Value, native: &Value) -> Value {
     .into_iter()
     .max_by(|a, b| compare_time(a, b))
     .unwrap_or("");
-    let opened = chrono::DateTime::parse_from_rfc3339(opened)
-        .map(|at| {
-            at.with_timezone(&chrono::Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
+    let opened = opened
+        .parse::<jiff::Timestamp>()
+        .map(|at| format!("{at:.3}"))
         .unwrap_or_else(|_| opened.to_owned());
     // Derive text-translation coverage from source blocks, not a provider's
     // claim that an entire batch/page was completed. This is read-only: never
@@ -211,10 +209,7 @@ pub fn summary(id: &str, state: &Value, native: &Value) -> Value {
 }
 
 fn compare_time(a: &str, b: &str) -> std::cmp::Ordering {
-    match (
-        chrono::DateTime::parse_from_rfc3339(a),
-        chrono::DateTime::parse_from_rfc3339(b),
-    ) {
+    match (a.parse::<jiff::Timestamp>(), b.parse::<jiff::Timestamp>()) {
         (Ok(a), Ok(b)) => a.cmp(&b),
         _ => a.cmp(b),
     }

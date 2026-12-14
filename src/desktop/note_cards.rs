@@ -111,7 +111,7 @@ impl ReaderView {
                         d.max_h(height)
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
-                            .on_scroll_wheel(move |_, _, cx| {
+                            .on_scroll(move |_, _, cx| {
                                 if wheel_scroll.max_offset().y > px(0.) {
                                     cx.stop_propagation();
                                 }

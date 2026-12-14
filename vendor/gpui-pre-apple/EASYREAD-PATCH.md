@@ -1,6 +1,6 @@
 # Vellio / EasyRead Apple text rasterization patch
 
-Source: crates.io `gpui-pre-apple` 0.3.9, Apache-2.0 (see `LICENSE-APACHE`).
+Source: crates.io `gpui-pre-apple` 0.3.16, Apache-2.0 (see `LICENSE-APACHE`).
 Selected through the root `[patch.crates-io]`; the macOS-only optional desktop
 dependency enables `font-kit` and `web-font-smoothing`.
 

@@ -5,7 +5,7 @@ use crate::{OngoingScrollExt as _, ScrollbarHandle};
 use gpui::{
     AnyElement, App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Global,
     GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId, IntoElement, LayoutId,
-    OngoingScroll, Pixels, ScrollDelta, ScrollWheelEvent, TouchPhase, Window, point, px,
+    OngoingScroll, Pixels, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px,
 };
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -143,6 +143,8 @@ impl ScrollBounceMotion {
 pub struct ScrollBounce {
     id: ElementId,
     handle: Rc<dyn ScrollbarHandle>,
+    /// The [`ScrollKey`] of a handle that identifies its area.
+    key: Option<ScrollKey>,
     child: AnyElement,
     enabled: bool,
     scroll_wheel: bool,
@@ -156,9 +158,13 @@ impl ScrollBounce {
         handle: &H,
         child: impl IntoElement,
     ) -> Self {
+        let key = (handle as &dyn std::any::Any)
+            .downcast_ref::<crate::VirtualListScrollHandle>()
+            .map(|handle| handle.scroll_key());
         Self {
             id: id.into(),
             handle: Rc::new(handle.clone()),
+            key,
             child: child.into_any_element(),
             enabled: Self::enabled_by_default(),
             scroll_wheel: true,
@@ -253,20 +259,34 @@ const MOMENTUM_GAP: Duration = Duration::from_millis(250);
 /// to write. Each then acts, from the inside out, only if it is still the
 /// one written.
 #[derive(Default)]
-struct ScrollOwner(Option<HitboxId>);
+struct ScrollOwner(Option<(HitboxId, Option<ScrollKey>)>);
+
+/// Identifies the scroll state an area scrolls, so that an area can tell
+/// a [`ScrollBounce`] around it that scrolls the area itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScrollKey(pub(crate) *const ());
 
 impl Global for ScrollOwner {}
 
-/// Take the current wheel event from the scroll areas around `hitbox`.
+/// Take the current wheel event from the scroll areas around `hitbox`;
+/// `key` identifies the scroll state the area scrolls, when known.
 /// Call it in the capture phase, from a listener registered before the
 /// children paint, whenever the area would scroll for the event.
-pub(crate) fn claim_scroll(hitbox: HitboxId, cx: &mut App) {
-    cx.default_global::<ScrollOwner>().0 = Some(hitbox);
+pub(crate) fn claim_scroll(hitbox: HitboxId, key: Option<ScrollKey>, cx: &mut App) {
+    cx.default_global::<ScrollOwner>().0 = Some((hitbox, key));
 }
 
-fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
+pub(crate) fn owns_scroll(hitbox: HitboxId, cx: &App) -> bool {
     cx.try_global::<ScrollOwner>()
-        .is_some_and(|owner| owner.0 == Some(hitbox))
+        .is_some_and(|owner| owner.0.is_some_and(|(id, _)| id == hitbox))
+}
+
+/// Whether the current owner scrolls the state `key` identifies: a
+/// [`ScrollBounce`] on an area's own handle scrolls that area, and keeps
+/// the wheel.
+pub(crate) fn owner_scrolls(key: ScrollKey, cx: &App) -> bool {
+    cx.try_global::<ScrollOwner>()
+        .is_some_and(|owner| owner.0.is_some_and(|(_, k)| k == Some(key)))
 }
 
 /// `ScrollbarHandle` has no `max_offset`; recover it from the definition
@@ -280,13 +300,6 @@ fn max_scroll_extent(handle: &dyn ScrollbarHandle) -> Pixels {
 pub struct ScrollBouncePrepaintState {
     state: Rc<RefCell<State>>,
     hitbox: Hitbox,
-}
-
-impl IntoElement for ScrollBounce {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for ScrollBounce {
@@ -385,12 +398,13 @@ impl Element for ScrollBounce {
         if self.scroll_wheel {
             let hitbox = prepaint.hitbox.id;
             let handle = self.handle.clone();
-            window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, cx| {
+            let key = self.key;
+            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture
                     && hitbox.should_handle_scroll(window)
                     && max_scroll_extent(handle.as_ref()) > px(0.)
                 {
-                    claim_scroll(hitbox, cx);
+                    claim_scroll(hitbox, key, cx);
                 }
             });
         }
@@ -402,7 +416,7 @@ impl Element for ScrollBounce {
             let on_scroll = self.on_scroll.clone();
             let mut before = 0.;
             let mut allow_end_bounce = false;
-            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 let ScrollDelta::Pixels(mut delta) = event.delta else {
                     if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         let mut state = state.borrow_mut();
@@ -554,7 +568,7 @@ impl Element for ScrollBounce {
             let handle = self.handle.clone();
             let view = window.current_view();
             let on_scroll = self.on_scroll.clone();
-            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
                     || !hitbox.should_handle_scroll(window)
                     || !owns_scroll(hitbox, cx)
@@ -572,6 +586,9 @@ impl Element for ScrollBounce {
                     return;
                 }
                 if delta.x.abs() > delta.y.abs() {
+                    state
+                        .overscroll
+                        .touch_phase(event.touch_phase, cx.background_executor().now());
                     return;
                 }
                 let before = handle.offset();
@@ -591,9 +608,16 @@ impl Element for ScrollBounce {
                         |dy| {
                             let before = handle.offset();
                             let mut offset = before;
-                            offset.y = (before.y + px(dy)).clamp(-max, px(0.));
+                            let requested = before.y + px(dy);
+                            offset.y = requested.clamp(-max, px(0.));
                             handle.set_offset(offset);
-                            (offset.y - before.y).as_f32()
+                            // Only clamping leaves unused input; subtraction
+                            // can leave a rounding residue inside the list.
+                            if offset.y == requested {
+                                dy
+                            } else {
+                                (offset.y - before.y).as_f32()
+                            }
                         },
                     )
                 };
@@ -817,7 +841,7 @@ mod tests {
     }
 
     fn scroll(cx: &mut VisualTestContext, delta: f32, phase: TouchPhase) {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(100.), px(100.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
             touch_phase: phase,
@@ -825,7 +849,7 @@ mod tests {
         });
     }
 
-    struct WheelViewport(ScrollHandle);
+    struct WheelViewport(ScrollHandle, Pixels);
 
     impl Render for WheelViewport {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -838,10 +862,39 @@ mod tests {
                     .h(px(200.))
                     .overflow_y_scroll()
                     .track_scroll(&self.0)
-                    .child(div().h(px(600.)).w_full()),
+                    .child(div().h(self.1).w_full()),
             )
             .enabled(true)
             .scroll_wheel(true)
+        }
+    }
+
+    #[gpui::test]
+    fn fractional_wheel_input_keeps_scrolling_deep_in_a_long_list(cx: &mut TestAppContext) {
+        for delta in [-0.09_f32, 0.09] {
+            let mut app = cx.new_app();
+            let handle = ScrollHandle::new();
+            let (_, cx) = app.add_window_view({
+                let handle = handle.clone();
+                move |_, _| WheelViewport(handle, px(2_000_000.))
+            });
+            draw(cx);
+            handle.set_offset(point(px(0.), px(-1_000_000.)));
+            draw(cx);
+            let origin = handle.bounds().origin;
+            scroll(cx, delta, TouchPhase::Started);
+            scroll(cx, delta.signum() * 20., TouchPhase::Moved);
+            scroll(cx, 0., TouchPhase::Ended);
+            cx.executor().advance_clock(Duration::from_millis(16));
+            draw(cx);
+            scroll(cx, delta, TouchPhase::Moved);
+            scroll(cx, 0., TouchPhase::Started);
+            scroll(cx, delta.signum() * 20., TouchPhase::Moved);
+            draw(cx);
+            // Here each 0.09px delta rounds to 0.0625px in the stored offset.
+            let expected = -1_000_000. + delta.signum() * 40.125;
+            assert!((handle.offset().y.as_f32() - expected).abs() < 0.001);
+            assert_eq!(handle.bounds().origin, origin);
         }
     }
 
@@ -850,11 +903,11 @@ mod tests {
         let handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| WheelViewport(handle)
+            move |_, _| WheelViewport(handle, px(600.))
         });
         draw(cx);
         let origin = handle.bounds().origin;
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(100.), px(100.)),
             delta: ScrollDelta::Lines(point(0., -100.)),
             ..Default::default()
@@ -871,11 +924,11 @@ mod tests {
         let handle = ScrollHandle::new();
         let (_, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| WheelViewport(handle)
+            move |_, _| WheelViewport(handle, px(600.))
         });
         draw(cx);
         let wheel = |cx: &mut VisualTestContext, dy| {
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: point(px(100.), px(100.)),
                 delta: ScrollDelta::Lines(point(0., dy)),
                 ..Default::default()
@@ -957,7 +1010,7 @@ mod tests {
     }
 
     fn scroll_at(cx: &mut VisualTestContext, y: f32, delta: f32, phase: TouchPhase) {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: point(px(100.), px(y)),
             delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
             touch_phase: phase,
@@ -1049,7 +1102,7 @@ mod tests {
         cx.update(|window, cx| {
             for (delta, phase) in [(-30., TouchPhase::Started), (0., TouchPhase::Ended)] {
                 window.dispatch_event(
-                    gpui::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    gpui::PlatformInput::Scroll(ScrollEvent {
                         position: point(px(100.), px(100.)),
                         delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
                         touch_phase: phase,
@@ -1080,7 +1133,7 @@ mod tests {
         cx.update(|window, cx| {
             for (delta, phase) in [(-30., TouchPhase::Started), (5., TouchPhase::Moved)] {
                 window.dispatch_event(
-                    gpui::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    gpui::PlatformInput::Scroll(ScrollEvent {
                         position: point(px(100.), px(100.)),
                         delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
                         touch_phase: phase,
@@ -1369,7 +1422,7 @@ mod tests {
         cx.update(|window, cx| {
             for delta in [point(px(30.), px(-20.)), point(px(0.), px(-20.))] {
                 window.dispatch_event(
-                    gpui::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    gpui::PlatformInput::Scroll(ScrollEvent {
                         position: point(px(100.), px(100.)),
                         delta: ScrollDelta::Pixels(delta),
                         touch_phase: TouchPhase::Moved,

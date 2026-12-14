@@ -81,7 +81,7 @@ impl ReaderView {
     }
     pub(super) fn check_updates(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.updates.checking
-            || (!force && !self.updates.cache.due(chrono::Utc::now().timestamp()))
+            || (!force && !self.updates.cache.due(jiff::Timestamp::now().as_second()))
         {
             return;
         }
@@ -111,7 +111,7 @@ impl ReaderView {
             .unwrap_or_default();
         self.updates
             .cache
-            .complete(&result, chrono::Utc::now().timestamp());
+            .complete(&result, jiff::Timestamp::now().as_second());
         self.updates.persist();
         cx.notify();
     }
@@ -163,8 +163,8 @@ impl ReaderView {
                         cx.notify();
                     }))))
                 .when(state.cache.checked_at > 0, |d| d.child(div().text_size(px(12.)).text_color(rgb(0x8c8579))
-                    .child(format!("Last attempt: {}", chrono::DateTime::from_timestamp(state.cache.checked_at, 0)
-                        .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default())))))
+                    .child(format!("Last attempt: {}", jiff::Timestamp::from_second(state.cache.checked_at).ok()
+                        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default())))))
             .when(!state.error.is_empty(), |d| d.child(div().debug_selector(|| "update-error".into()).text_size(px(13.)).text_color(rgb(0xaa681c)).child(state.error.clone())))
             .when_some(latest, |d, release| d.child(div().flex().flex_col().gap(px(12.))
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(format!("What's new in {}", release.version)))

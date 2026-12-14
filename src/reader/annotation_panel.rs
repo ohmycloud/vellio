@@ -41,10 +41,10 @@ pub fn answered(note: &Value) -> bool {
 /// only have an update time; invalid/missing timestamps should not be invented.
 pub fn timestamp(note: &Value) -> Option<String> {
     ["created", "updated"].into_iter().find_map(|field| {
-        let time = chrono::DateTime::parse_from_rfc3339(note[field].as_str()?).ok()?;
+        let time: jiff::Timestamp = note[field].as_str()?.parse().ok()?;
         Some(
-            time.with_timezone(&chrono::Local)
-                .format("%m/%d %H:%M")
+            time.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%m/%d %H:%M")
                 .to_string(),
         )
     })
@@ -70,7 +70,7 @@ pub fn notes(reader: &Value, pending: &HashMap<String, Value>) -> Vec<Value> {
         let stamp = |value: &Value| {
             value["updated"]
                 .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
         };
         if stamp(note) >= stamp(notes.get(id).unwrap_or(&Value::Null)) {
             notes.insert(id.clone(), note.clone());
@@ -129,10 +129,11 @@ mod tests {
         let created = "2026-10-14T07:36:00+08:00";
         let updated = "2026-10-15T11:22:00Z";
         let local = |value: &str| {
-            chrono::DateTime::parse_from_rfc3339(value)
+            value
+                .parse::<jiff::Timestamp>()
                 .unwrap()
-                .with_timezone(&chrono::Local)
-                .format("%m/%d %H:%M")
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%m/%d %H:%M")
                 .to_string()
         };
         assert_eq!(

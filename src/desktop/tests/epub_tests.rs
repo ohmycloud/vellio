@@ -1,6 +1,6 @@
 use super::ReaderView;
 use gpui_kit::{
-    AppContext, ListOffset, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
+    AppContext, ListOffset, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
     component::Root, point, px, size,
 };
 use serde_json::json;
@@ -133,7 +133,7 @@ fn native_epub_pages_split_measured_rows_turn_reflow_and_preserve_source(cx: &mu
     settle(cx);
     reader.read_with(cx, |reader, _| assert_eq!(reader.epub_reflow.current, 0));
     let position = reader.read_with(cx, |reader, _| reader.epub_reflow.bounds.unwrap().center());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position,
         delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
         ..Default::default()

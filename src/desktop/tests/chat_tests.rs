@@ -481,7 +481,7 @@ fn check_note_code_horizontal_scroll(cx: &mut TestAppContext, drawer: bool) {
             "note code must not paint the theme's contrasting code background"
         );
     });
-    cx.simulate_event(gpui_kit::ScrollWheelEvent {
+    cx.simulate_event(gpui_kit::ScrollEvent {
         position: viewport.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(-120.), px(0.))),
         ..Default::default()

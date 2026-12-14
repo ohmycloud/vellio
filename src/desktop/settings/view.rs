@@ -20,7 +20,7 @@ impl ReaderView {
                     .size_full()
                     .occlude()
                     .bg(rgba(0x00000044))
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation()),
+                    .on_scroll(|_, _, cx| cx.stop_propagation()),
             )
             .popup(panel)
             .into_any_element()

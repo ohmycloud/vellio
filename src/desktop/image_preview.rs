@@ -49,7 +49,7 @@ impl ReaderView {
                 .bg(rgba(0x19171399))
                 .p(px(24.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.image_preview = None;
                     cx.notify();

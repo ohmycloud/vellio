@@ -1,6 +1,6 @@
 # EasyRead local patch
 
-Source: crates.io `gpui-base` 0.8.0, Apache-2.0 (see `LICENSE-APACHE`).
+Source: crates.io `gpui-base` 0.13.0, Apache-2.0 (see `LICENSE-APACHE`).
 The application selects this copy through `[patch.crates-io]`.
 
 The upstream HTML renderer recognizes `<u>` but discards its decoration color.
@@ -99,6 +99,18 @@ paints at the responsive height, clipping later prose at a virtual row boundary.
 A decoder/resize regression checks that the following paragraph remains inside
 the full TextView bounds. A read-only Attention-book acceptance checks every
 paragraph and the next-page boundary at multiple reading widths and font sizes.
+
+## 0.13.0 rebase
+
+Rebased onto crates.io `gpui-base` 0.13.0 (matching `gpui-kit` 0.13.0 / `gpui-pre` 0.3.16),
+retaining upstream's `FlowRender` caching, `inline/selection_paint.rs`, `TextScript`
+superscript/subscript handling, `inline_code_style`, `hit_testable`, and HTML `element_id`
+fallback while keeping EasyRead's colored underlines, `data-easyread-note` anchors/offsets,
+paragraph geometry tracking, companion blockquotes, headerless HTML tables, `<pre>`
+code-block marks/images, `data-easyread-indent`, responsive image aspect ratios, Latin
+typography fallbacks, and centered-paragraph `InlineFlow` geometry (including trimming
+trailing wrap spaces from `selection_bounds` so centered selection quads match the
+optically centered `line_width`).
 
 ## 0.8.0 rebase
 

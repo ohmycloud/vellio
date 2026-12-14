@@ -90,7 +90,7 @@ impl ReaderView {
         cx.notify();
     }
 
-    pub(super) fn epub_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(super) fn epub_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if !self
             .epub_reflow
             .bounds
@@ -192,12 +192,6 @@ struct NativePages {
 struct PaintedFragment {
     element: AnyElement,
     mask: ContentMask<Pixels>,
-}
-impl IntoElement for NativePages {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for NativePages {
     type RequestLayoutState = ();

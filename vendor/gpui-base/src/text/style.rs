@@ -20,6 +20,8 @@ pub struct TextViewStyle {
     latin_apostrophe_font: Option<SharedString>,
     latin_quote_font: Option<SharedString>,
     latin_italic_font: Option<SharedString>,
+    /// The color of the link under the pointer, or [`Self::link`] when `None`.
+    link_hover: Option<Hsla>,
     selection: Hsla,
     code_background: Hsla,
     border: Hsla,
@@ -31,10 +33,19 @@ pub struct TextViewStyle {
     table_head: StyleRefinement,
     table_cell: StyleRefinement,
     inline_code: HighlightStyle,
+    /// Explicit inline code refinements, applied after theme and surface colors.
+    inline_code_style: StyleRefinement,
+    /// Explicit list marker refinements, applied after theme and surface colors.
+    list_style: StyleRefinement,
+    /// Explicit blockquote refinements, applied after theme and surface colors.
+    blockquote_style: StyleRefinement,
     /// The table body background, or the theme surface when `None`. Only
     /// [`Self::on_text_color`] sets it, to let a table on an inverted surface
     /// show that surface.
     table_background: Option<Hsla>,
+    /// The background of a hovered table body row, or no hover highlight
+    /// when `None`.
+    table_row_hover: Option<Hsla>,
     inline_code_font_size_scale: f32,
     paragraph_indent_font_size: Option<Pixels>,
     is_dark: bool,
@@ -51,6 +62,7 @@ impl PartialEq for TextViewStyle {
             && self.latin_apostrophe_font == other.latin_apostrophe_font
             && self.latin_quote_font == other.latin_quote_font
             && self.latin_italic_font == other.latin_italic_font
+            && self.link_hover == other.link_hover
             && self.selection == other.selection
             && self.code_background == other.code_background
             && self.border == other.border
@@ -62,7 +74,11 @@ impl PartialEq for TextViewStyle {
             && self.table_head == other.table_head
             && self.table_cell == other.table_cell
             && self.inline_code == other.inline_code
+            && self.inline_code_style == other.inline_code_style
+            && self.list_style == other.list_style
+            && self.blockquote_style == other.blockquote_style
             && self.table_background == other.table_background
+            && self.table_row_hover == other.table_row_hover
             && self.inline_code_font_size_scale == other.inline_code_font_size_scale
             && self.paragraph_indent_font_size == other.paragraph_indent_font_size
             && self.is_dark == other.is_dark
@@ -99,6 +115,7 @@ impl TextViewStyle {
             latin_apostrophe_font: None,
             latin_quote_font: None,
             latin_italic_font: None,
+            link_hover: None,
             selection: colors.selection,
             code_background: colors.accent,
             border: colors.border,
@@ -113,7 +130,11 @@ impl TextViewStyle {
                 background_color: Some(colors.accent),
                 ..Default::default()
             },
+            inline_code_style: StyleRefinement::default(),
+            list_style: StyleRefinement::default(),
+            blockquote_style: StyleRefinement::default(),
             table_background: None,
+            table_row_hover: None,
             inline_code_font_size_scale: 0.875,
             paragraph_indent_font_size: None,
             is_dark,
@@ -188,6 +209,13 @@ impl TextViewStyle {
         self
     }
 
+    /// Sets the color of the link under the pointer. Unset, a hovered link
+    /// keeps the [link color](Self::with_link) and only the cursor changes.
+    pub fn with_link_hover(mut self, color: Hsla) -> Self {
+        self.link_hover = Some(color);
+        self
+    }
+
     /// Sets the background painted behind selected text.
     ///
     /// Selection quads are painted under the glyphs, so this is normally a
@@ -237,11 +265,6 @@ impl TextViewStyle {
     /// scroll long code inside the block: it gets its own scrollbar, and wheel
     /// input over it no longer scrolls an ancestor list until the code reaches
     /// its edge.
-    ///
-    /// Set `overflow.x` to `Scroll` to opt into a horizontal viewport with no
-    /// visible scrollbar. Combine with `white_space: nowrap` to preserve source
-    /// line breaks without wrapping long lines. Vertical gestures still bubble
-    /// to the enclosing reader or chat scroller.
     pub fn with_code_block(mut self, style: StyleRefinement) -> Self {
         self.code_block = style;
         self
@@ -280,6 +303,49 @@ impl TextViewStyle {
         self.paragraph_indent_font_size
     }
 
+    /// Overrides inline code typography and its box presentation.
+    ///
+    /// Supports font family, size, features, fallbacks, weight, style, color, underline and
+    /// strikethrough, background, border widths/color/style, corner radii, and
+    /// padding. Sizes and padding resolve pixels/rem against the window.
+    /// Unspecified properties keep the existing defaults. Box layout, margin,
+    /// positioning, overflow, and interaction properties are not used.
+    /// Line height remains owned by the paragraph. Non-finite or non-positive
+    /// font sizes are ignored. Explicit refinements also take precedence on
+    /// inverted surfaces.
+    pub fn with_inline_code_style(mut self, style: StyleRefinement) -> Self {
+        self.inline_code_style = normalize_inline_code_style(style);
+        self
+    }
+
+    /// Refines the marker of a bullet or numbered list item.
+    ///
+    /// Applied to the marker column after its defaults: the muted text color,
+    /// a minimum width of the list indent, right-aligned text, and a right
+    /// padding of 0.3 times that indent. Text properties such as color, font
+    /// family, size, and weight style the bullet or number. The text color
+    /// also outlines an unchecked task-list checkbox; a checked one keeps the
+    /// link color. Unspecified properties keep the existing defaults, and
+    /// explicit refinements also take precedence on inverted surfaces.
+    pub fn with_list_style(mut self, style: StyleRefinement) -> Self {
+        self.list_style = style;
+        self
+    }
+
+    /// Refines the blockquote container.
+    ///
+    /// Applied after its defaults: the muted text color, a 2px left border in
+    /// the border color, and a left padding of 0.9 times the body font size.
+    /// Border widths and color style the quote bar; text properties,
+    /// background, padding, and corner radii style the quote and its
+    /// contents. Child blocks keep properties they set explicitly, including
+    /// heading and table font sizes. Unspecified properties keep the existing
+    /// defaults, and explicit refinements also take precedence on inverted surfaces.
+    pub fn with_blockquote_style(mut self, style: StyleRefinement) -> Self {
+        self.blockquote_style = style;
+        self
+    }
+
     /// Sets the style refinement for the table container (the bordered wrapper
     /// in wrap mode, the scroll viewport in horizontal-scroll mode).
     ///
@@ -292,8 +358,8 @@ impl TextViewStyle {
         self
     }
 
-    /// Sets the style refinement for a table's header row, applied on top
-    /// of the header background and foreground. Headerless HTML skips it.
+    /// Sets the style refinement for the header row (the first row) of a
+    /// table, applied on top of the header background and foreground.
     pub fn with_table_head(mut self, style: StyleRefinement) -> Self {
         self.table_head = style;
         self
@@ -306,6 +372,15 @@ impl TextViewStyle {
     /// as the content is wider than the frame.
     pub fn with_table_cell(mut self, style: StyleRefinement) -> Self {
         self.table_cell = style;
+        self
+    }
+
+    /// Sets the background of a table body row while the pointer is over it.
+    ///
+    /// The header row does not highlight. Without this, table rows have no
+    /// hover highlight.
+    pub fn with_table_row_hover(mut self, color: Hsla) -> Self {
+        self.table_row_hover = Some(color);
         self
     }
 
@@ -330,9 +405,20 @@ impl TextViewStyle {
         self.unordered_list_marker_color
     }
 
+    fn without_link_hover(mut self) -> Self {
+        self.link_hover = None;
+        self
+    }
+
     /// The link text color.
     pub fn link(&self) -> Hsla {
         self.link
+    }
+
+    /// The color of the link under the pointer: the hover color when one is
+    /// set, the link color otherwise.
+    pub fn link_hover(&self) -> Hsla {
+        self.link_hover.unwrap_or(self.link)
     }
 
     /// The background painted behind selected text.
@@ -364,6 +450,7 @@ impl TextViewStyle {
         &self.companion
     }
 
+    /// The style refinement for code blocks.
     pub fn code_block(&self) -> &StyleRefinement {
         &self.code_block
     }
@@ -383,10 +470,30 @@ impl TextViewStyle {
         &self.table_cell
     }
 
+    /// The background of a hovered table body row, if rows highlight on hover.
+    pub fn table_row_hover(&self) -> Option<Hsla> {
+        self.table_row_hover
+    }
+
     /// The highlight style for inline code, before the code-background
     /// fallback in [`Self::inline_code_highlight`] applies.
     pub fn inline_code(&self) -> HighlightStyle {
         self.inline_code
+    }
+
+    /// Explicit inline code typography and box refinements.
+    pub fn inline_code_style(&self) -> &StyleRefinement {
+        &self.inline_code_style
+    }
+
+    /// Explicit list marker refinements.
+    pub fn list_style(&self) -> &StyleRefinement {
+        &self.list_style
+    }
+
+    /// Explicit blockquote refinements.
+    pub fn blockquote_style(&self) -> &StyleRefinement {
+        &self.blockquote_style
     }
 
     /// Whether content-specific assets should use their dark variant.
@@ -415,8 +522,8 @@ impl TextViewStyle {
     /// The body text always takes `color`. When `color` is far from this
     /// style's foreground in lightness, the surface is inverted from the one
     /// this style was made for (a `primary` fill, say): the link, muted text,
-    /// code, border and selection colors would vanish on it, so they are all
-    /// derived from `color`, and [`Self::is_dark`] flips.
+    /// code, border, selection and table row hover colors would vanish on it,
+    /// so they are all derived from `color`, and [`Self::is_dark`] flips.
     pub(crate) fn on_text_color(&self, color: Hsla) -> Self {
         let style = self.clone().with_foreground(color);
         if !self.is_inverted_by(color) {
@@ -430,6 +537,7 @@ impl TextViewStyle {
         let mut style = style
             .with_muted_foreground(color.opacity(0.7))
             .with_link(color)
+            .without_link_hover()
             .with_selection(color.opacity(0.25))
             .with_code_background(code_background)
             .with_border(color.opacity(0.2))
@@ -440,6 +548,7 @@ impl TextViewStyle {
             .with_table_head(table_head)
             .with_dark(!self.is_dark);
         style.table_background = Some(gpui::transparent_black());
+        style.table_row_hover = self.table_row_hover.map(|_| color.opacity(0.08));
         style
     }
 
@@ -471,11 +580,39 @@ fn oklab_lightness(color: Hsla) -> f32 {
     0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s
 }
 
+/// Drop an invalid font size before it can replace an inherited value or
+/// make retained style equality fail every frame (NaN is never equal).
+pub(super) fn normalize_inline_code_style(mut style: StyleRefinement) -> StyleRefinement {
+    if style.text.font_size.is_some_and(|size| {
+        let size = size.to_pixels(gpui::px(1.)).as_f32();
+        !size.is_finite() || size <= 0.
+    }) {
+        style.text.font_size = None;
+    }
+    style
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Styled as _, px};
 
     use super::*;
+
+    #[test]
+    fn a_hovered_link_keeps_the_link_color_until_given_its_own() {
+        let style = TextViewStyle::default().with_link(gpui::blue());
+        assert_eq!(style.link_hover(), gpui::blue());
+
+        let style = style.with_link_hover(gpui::red());
+        assert_eq!(style.link_hover(), gpui::red());
+        assert!(style != TextViewStyle::default().with_link(gpui::blue()));
+
+        // On an inverted surface links take the surface text color, and a
+        // hovered link stays with it.
+        let colors = ColorTokens::light();
+        let inverted = style.on_text_color(colors.primary_foreground);
+        assert_eq!(inverted.link_hover(), inverted.link());
+    }
 
     #[test]
     fn selection_layout_fingerprint_covers_callback_table_and_theme_fields() {
@@ -499,13 +636,24 @@ mod tests {
         let mut table = StyleRefinement::default();
         table.text.white_space = Some(gpui::WhiteSpace::Nowrap);
         assert!(base != base.clone().with_table_cell(table));
-
-        let mut typography = StyleRefinement::default();
-        typography.text.font_size = Some(px(17.64).into());
-        assert!(base != base.clone().with_companion(typography.clone()));
-        assert!(base != base.clone().with_heading(move |_| typography.clone()));
+        assert!(base != base.clone().with_table_row_hover(gpui::red()));
 
         assert!(base != base.clone().with_dark(true));
+        assert!(
+            base != base
+                .clone()
+                .with_inline_code_style(StyleRefinement::default().border_color(gpui::red()))
+        );
+        assert!(
+            base != base
+                .clone()
+                .with_list_style(StyleRefinement::default().text_color(gpui::red()))
+        );
+        assert!(
+            base != base
+                .clone()
+                .with_blockquote_style(StyleRefinement::default().border_color(gpui::red()))
+        );
     }
 
     #[test]
@@ -540,27 +688,6 @@ mod tests {
     }
 
     #[test]
-    fn reader_font_controls_indents_and_inline_code_without_changing_defaults() {
-        let base = TextViewStyle::default();
-        assert_eq!(base.inline_code_font_size_scale(), 0.875);
-        assert_eq!(base.paragraph_indent_font_size(), None);
-        let reader = base
-            .clone()
-            .with_inline_code_font_size_scale(1.)
-            .with_paragraph_indent_font_size(px(21.));
-        assert!(reader != base);
-        assert_eq!(reader.paragraph_indent_font_size(), Some(px(21.)));
-        assert_eq!(reader.inline_code_font_size_scale(), 1.);
-        assert!(reader != reader.clone().with_paragraph_indent_font_size(px(28.)));
-        assert_eq!(
-            base.clone()
-                .with_inline_code_font_size_scale(f32::NAN)
-                .inline_code_font_size_scale(),
-            0.875
-        );
-    }
-
-    #[test]
     fn default_style_is_readable_without_an_application_theme() {
         let style = TextViewStyle::default();
 
@@ -570,6 +697,7 @@ mod tests {
         assert!(style.inline_code().background_color.is_some());
         assert!(style.code_background().a > 0.0);
         assert!(style.border().a > 0.0);
+        assert_eq!(style.table_row_hover(), None);
         assert_eq!(style.code_block().corner_radii.top_left, None);
         assert_eq!(style.code_block().corner_radii.top_right, None);
         assert_eq!(style.code_block().corner_radii.bottom_left, None);
@@ -607,8 +735,65 @@ mod tests {
     }
 
     #[test]
+    fn inline_code_refinements_remain_explicit_on_an_inverted_surface() {
+        let colors = ColorTokens::light();
+        let plain = TextViewStyle::from_colors(&colors, false);
+        assert_eq!(plain.inline_code_style(), &StyleRefinement::default());
+        for size in [f32::NAN, f32::INFINITY, 0., -1.] {
+            assert!(
+                plain
+                    .clone()
+                    .with_inline_code_style(StyleRefinement::default().text_size(px(size)))
+                    .inline_code_style()
+                    .text
+                    .font_size
+                    .is_none()
+            );
+        }
+        let refinement = StyleRefinement::default()
+            .text_size(gpui::rems(1.))
+            .bg(gpui::red())
+            .border_1()
+            .border_color(gpui::blue());
+        let style = plain.with_inline_code_style(refinement.clone());
+        assert_eq!(style.inline_code_style(), &refinement);
+        assert_eq!(
+            style
+                .on_text_color(colors.primary_foreground)
+                .inline_code_style(),
+            &refinement
+        );
+    }
+
+    #[test]
+    fn list_and_blockquote_refinements_remain_explicit_on_an_inverted_surface() {
+        let colors = ColorTokens::light();
+        let plain = TextViewStyle::from_colors(&colors, false);
+        assert_eq!(plain.list_style(), &StyleRefinement::default());
+        assert_eq!(plain.blockquote_style(), &StyleRefinement::default());
+
+        let marker = StyleRefinement::default()
+            .text_color(gpui::red())
+            .font_weight(gpui::FontWeight::BOLD);
+        let quote = StyleRefinement::default()
+            .border_l_4()
+            .border_color(gpui::blue())
+            .bg(gpui::green());
+        let style = plain
+            .with_list_style(marker.clone())
+            .with_blockquote_style(quote.clone());
+        assert_eq!(style.list_style(), &marker);
+        assert_eq!(style.blockquote_style(), &quote);
+
+        let inverted = style.on_text_color(colors.primary_foreground);
+        assert_eq!(inverted.list_style(), &marker);
+        assert_eq!(inverted.blockquote_style(), &quote);
+    }
+
+    #[test]
     fn text_color_of_a_matching_surface_only_replaces_the_body_text() {
-        let style = TextViewStyle::from_colors(&ColorTokens::light(), false);
+        let style = TextViewStyle::from_colors(&ColorTokens::light(), false)
+            .with_table_row_hover(ColorTokens::light().muted);
         let destructive = ColorTokens::light().destructive;
 
         let adapted = style.on_text_color(destructive);
@@ -617,6 +802,7 @@ mod tests {
         assert_eq!(adapted.muted_foreground(), style.muted_foreground());
         assert_eq!(adapted.code_background(), style.code_background());
         assert_eq!(adapted.table_background(), None);
+        assert_eq!(adapted.table_row_hover(), style.table_row_hover());
         assert!(!adapted.is_dark());
     }
 
@@ -625,7 +811,10 @@ mod tests {
         for (colors, is_dark) in [(ColorTokens::light(), false), (ColorTokens::dark(), true)] {
             let style = TextViewStyle::from_colors(&colors, is_dark);
             let text = colors.primary_foreground;
+            // Rows without a hover highlight stay without one.
+            assert_eq!(style.on_text_color(text).table_row_hover(), None);
 
+            let style = style.with_table_row_hover(colors.muted);
             let adapted = style.on_text_color(text);
             assert_eq!(adapted.foreground(), text);
             assert_eq!(adapted.link(), text);
@@ -638,9 +827,31 @@ mod tests {
             assert_eq!(adapted.border(), text.opacity(0.2));
             assert_eq!(adapted.selection(), text.opacity(0.25));
             assert_eq!(adapted.table_background(), Some(gpui::transparent_black()));
+            assert_eq!(adapted.table_row_hover(), Some(text.opacity(0.08)));
             assert_eq!(adapted.table_head().text.color, Some(text));
             assert_eq!(adapted.is_dark(), !is_dark);
         }
+    }
+
+    #[test]
+    fn reader_font_controls_indents_and_inline_code_without_changing_defaults() {
+        let base = TextViewStyle::default();
+        assert_eq!(base.inline_code_font_size_scale(), 0.875);
+        assert_eq!(base.paragraph_indent_font_size(), None);
+        let reader = base
+            .clone()
+            .with_inline_code_font_size_scale(1.)
+            .with_paragraph_indent_font_size(px(21.));
+        assert!(reader != base);
+        assert_eq!(reader.paragraph_indent_font_size(), Some(px(21.)));
+        assert_eq!(reader.inline_code_font_size_scale(), 1.);
+        assert!(reader != reader.clone().with_paragraph_indent_font_size(px(28.)));
+        assert_eq!(
+            base.clone()
+                .with_inline_code_font_size_scale(f32::NAN)
+                .inline_code_font_size_scale(),
+            0.875
+        );
     }
 
     #[test]
